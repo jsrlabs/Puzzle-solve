@@ -39,7 +39,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/configure-pages@v5
       - name: Record the app version (shown in problem reports)
-        run: echo "{\"commit\":\"${GITHUB_SHA::7}\"}" > web/version.json
+        run: echo "{\"commit\":\"${GITHUB_SHA::7}\",\"built\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}" > web/version.json
       # A preview of a work-in-progress branch at <site>/preview/ (the live app above is unaffected).
       # Set PREVIEW_BRANCH to "" to drop it. Re-run this workflow to pick up new commits on that branch.
       - name: Add the preview
@@ -50,7 +50,7 @@ jobs:
             mkdir -p preview-src && git --work-tree=preview-src checkout FETCH_HEAD -- web
             rm -rf preview-src/web/test preview-src/web/node_modules preview-src/web/package*.json
             cp -r preview-src/web web/preview
-            echo "{\"commit\":\"$(git rev-parse --short=7 FETCH_HEAD)\",\"preview\":\"$PREVIEW_BRANCH\"}" > web/preview/version.json
+            echo "{\"commit\":\"$(git rev-parse --short=7 FETCH_HEAD)\",\"built\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\"preview\":\"$PREVIEW_BRANCH\"}" > web/preview/version.json
             sed -i 's#<title>Puzzle Helper</title>#<title>Puzzle Helper (preview)</title>#; s#<h1>Puzzle Helper</h1>#<h1>Puzzle Helper <small>(preview)</small></h1>#' web/preview/index.html
           fi
       - uses: actions/upload-pages-artifact@v3
