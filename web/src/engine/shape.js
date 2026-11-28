@@ -102,11 +102,55 @@ function labAt(img, x, y) {
  * @param background mat colour {l, a, b}; threshold: Lab distance above which a pixel is piece, not mat
  * @returns Map "c,r" -> need array
  */
+/**
+ * Least-squares plane d = a0 + a1 u + a2 v through measured shifts (robust: drops points more than 0.12 off and
+ * refits), added to the current correction `prev`. Null when there are too few points to trust.
+ */
+function fitPlane(pts, prev) {
+  if (pts.length < 8) return null;
+  let use = pts, coef = null;
+  for (let it = 0; it < 3; it++) {
+    // Normal equations for [1, u, v] (u, v centred for conditioning).
+    const mu = use.reduce((s, p) => s + p.u, 0) / use.length, mv = use.reduce((s, p) => s + p.v, 0) / use.length;
+    const A = [[0, 0, 0], [0, 0, 0], [0, 0, 0]], b = [0, 0, 0];
+    for (const p of use) {
+      const x = [1, p.u - mu, p.v - mv];
+      for (let i = 0; i < 3; i++) { b[i] += x[i] * p.d; for (let j = 0; j < 3; j++) A[i][j] += x[i] * x[j]; }
+    }
+    // Weak pull towards no tilt, so a line of points along one side doesn't make the fit swing.
+    A[1][1] += 1; A[2][2] += 1;
+    const sol = solve3(A, b);
+    if (!sol) return null;
+    coef = [sol[0] - sol[1] * mu - sol[2] * mv, sol[1], sol[2]];
+    const keep = pts.filter((p) => Math.abs(coef[0] + coef[1] * p.u + coef[2] * p.v - p.d) < 0.12);
+    if (keep.length < 8 || keep.length === use.length) break;
+    use = keep;
+  }
+  return [prev[0] + coef[0], prev[1] + coef[1], prev[2] + coef[2]];
+}
+
+function solve3(A, b) {
+  const M = A.map((row, i) => [...row, b[i]]);
+  for (let i = 0; i < 3; i++) {
+    let p = i;
+    for (let r = i + 1; r < 3; r++) if (Math.abs(M[r][i]) > Math.abs(M[p][i])) p = r;
+    if (Math.abs(M[p][i]) < 1e-9) return null;
+    [M[i], M[p]] = [M[p], M[i]];
+    for (let r = 0; r < 3; r++) if (r !== i) { const f = M[r][i] / M[i][i]; for (let c = i; c < 4; c++) M[r][c] -= f * M[i][c]; }
+  }
+  return M.map((row, i) => row[3] / row[i]);
+}
+
 /** Smallest connected group of placed cells whose outlines are used for open slots. */
 const MIN_PART = 6;
 
-export function slotShapes({ photo, H, placed, grid, background, threshold }) {
-  const toPhoto = (u, v) => {
+export function slotShapes({ photo, H, placed, grid, background, threshold, fitGrid = true }) {
+  // Correction of the board's grid to where the pieces really are (fitted below): puzzle (u, v) lies at grid
+  // position (u + du(u, v), v + dv(u, v)).
+  let field = { u: [0, 0, 0], v: [0, 0, 0] };
+  const shiftAt = (f, u, v) => f[0] + f[1] * u + f[2] * v;
+  const toPhoto = (u0, v0) => {
+    const u = u0 + shiftAt(field.u, u0, v0), v = v0 + shiftAt(field.v, u0, v0);
     const w = H[6] * u + H[7] * v + H[8];
     return { x: (H[0] * u + H[1] * v + H[2]) / w, y: (H[3] * u + H[4] * v + H[5]) / w };
   };
@@ -148,7 +192,8 @@ export function slotShapes({ photo, H, placed, grid, background, threshold }) {
     }
     if (comp.length >= MIN_PART) for (const k of comp) trusted.add(k);
   }
-  // First pass: trace the neighbours' outlines along each open slot's sides.
+  // Trace the neighbours' outlines along each open slot's sides.
+  const trace = () => {
   const slots = [];
   for (let r = 0; r < grid.rows; r++) for (let c = 0; c < grid.cols; c++) {
     if (placed.has(key(c, r))) continue;
@@ -180,10 +225,31 @@ export function slotShapes({ photo, H, placed, grid, background, threshold }) {
     });
     if (next) slots.push({ c, r, need, traced });
   }
+  return slots;
+  };
+  // Where the real pieces sit relative to the grid (cell units): each traced straight edge says how far the
+  // pieces in that row or column are shifted across it (left/right sides: in u, top/bottom: in v).
+  const shiftOf = ({ k, base }) => (k === 3 || k === 0 ? base : -base);
+  let slots = trace();
+  // The board's grid comes from the outline of the assembled puzzle and the layout, so it drifts by a fraction
+  // of a piece across the board (pieces aren't all exactly the same size). Fit a smooth (linear) correction to
+  // the straight edges of the placed pieces, re-trace, and repeat once: shifts beyond the tracing window show
+  // up only after the first correction.
+  for (let round = 0; fitGrid && round < 2; round++) {
+    const pts = { u: [], v: [] };
+    for (const { c, r, traced } of slots) for (const t of traced) {
+      const [dc, dr] = SIDE[t.k];
+      const u = c + 0.5 + dc * 0.5, v = r + 0.5 + dr * 0.5;
+      pts[t.k % 2 ? 'u' : 'v'].push({ u, v, d: shiftOf(t) });
+    }
+    const next = { u: fitPlane(pts.u, field.u), v: fitPlane(pts.v, field.v) };
+    if (!next.u && !next.v) break;
+    field = { u: next.u ?? field.u, v: next.v ?? field.v };
+    slots = trace();
+  }
   // Where the real pieces sit relative to the grid (cell units): each traced straight edge says how far the
   // pieces in that row or column are shifted across it. The left/right sides give the shift in u, top/bottom
   // in v. Shifts along an edge move its knob along it, so read outlines at the shifted position.
-  const shiftOf = ({ k, base }) => (k === 3 || k === 0 ? base : -base);
   const all = { u: [], v: [] };
   for (const s of slots) for (const t of s.traced) all[t.k % 2 ? 'u' : 'v'].push(shiftOf(t));
   const med = (xs) => (xs.length ? xs.slice().sort((x, y) => x - y)[xs.length >> 1] : 0);
@@ -212,6 +278,7 @@ export function slotShapes({ photo, H, placed, grid, background, threshold }) {
     }
     out.set(key(c, r), need);
   }
+  out.gridShift = field; // the fitted correction, for diagnostics
   return out;
 }
 

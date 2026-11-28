@@ -21,12 +21,13 @@ export const DEFAULT_PARAMS = Object.freeze({
   outlineWeight: 1000, // weight of side-outline mismatch against picture error when matching to open slots
   outlineShift: 1, // side outlines may be shifted along the side by up to this many steps (0.025 piece widths)
   outlineShiftCost: 0, // ... each costing this much per (piece width)² of shift
+  fitGrid: true, // correct the board's grid to the placed pieces' straight edges before reading open slots
   checkShift: 8, // the yes/no shape check of every placement is more forgiving: the board's grid can be off
   outlineFitLevel: 0.006, // side-outline mismatch below this counts as evidence for a fit, above as against
   shapeMismatchFactor: 0.3, // confidence is multiplied by this when a piece's sides contradict the puzzle's edge
   slotMismatchFactor: 0.7, // ... and by this when they contradict an open slot's neighbours (grid may be off)
   shapeFitBonus: 1.2, // ... and by this when it follows the outlines of the placed neighbours closely
-  refineAlignment: true, // polish the box/board alignment as a full perspective transform
+  refineAlignment: false, // polish the box/board alignment as a full perspective transform (no gain measured on real photos)
   refineCellPx: 32, // box picture resolution (pixels per cell) used for that
   boxMaxDim: 4096,
   cellPx: 16, // pixels per puzzle cell in the internal box picture
@@ -206,7 +207,7 @@ export function prepare(box, photo, layout, progress = () => {}, params = DEFAUL
   // Open slots next to the assembled puzzle and the side shapes they need (for plain pieces, whose picture
   // alone can't tell them apart).
   const slots = boardInfo && params.useShape
-    ? slotShapes({ photo, H: boardInfo.H, placed: new Set(boardInfo.placed), grid, background, threshold: ovSeg.threshold })
+    ? slotShapes({ photo, H: boardInfo.H, placed: new Set(boardInfo.placed), grid, background, threshold: ovSeg.threshold, fitGrid: params.fitGrid })
     : null;
   progress(1, 'Ready');
   return {
