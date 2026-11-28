@@ -79,6 +79,38 @@ export class SyntheticPuzzle {
     return { image: new RgbaImage(w, h, data), truths };
   }
 
+  /**
+   * Photo of an assembled section: the pieces in `placed` (cell keys "c,r") drawn in their true places on a
+   * plain mat, `scale` photo pixels per art pixel, with a `margin` (in cells) of mat around the puzzle.
+   * Returns { image, H } where H maps puzzle cell coordinates (col, row) to photo pixels.
+   */
+  boardPhoto(placed, { scale = 1.5, margin = 1, background = [20, 22, 25], noise = 6 } = {}) {
+    const c = this.cellPx * scale, ox = margin * c, oy = margin * c;
+    const w = Math.round((this.cols + 2 * margin) * c), h = Math.round((this.rows + 2 * margin) * c);
+    const data = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4;
+      const ax = (x - ox) / scale, ay = (y - oy) / scale;
+      // Which placed piece (if any) covers this point: its own cell or a neighbour's knob.
+      const cc = Math.floor(ax / this.cellPx), rr = Math.floor(ay / this.cellPx);
+      let covered = false;
+      for (let dr = -1; dr <= 1 && !covered; dr++) for (let dc = -1; dc <= 1 && !covered; dc++) {
+        const pc = cc + dc, pr = rr + dr;
+        if (pc < 0 || pr < 0 || pc >= this.cols || pr >= this.rows || !placed.has(`${pc},${pr}`)) continue;
+        if (this.inPiece(ax, ay, pc, pr)) covered = true;
+      }
+      if (covered) {
+        const ai = (Math.min(this.artH - 1, Math.max(0, Math.round(ay))) * this.artW + Math.min(this.artW - 1, Math.max(0, Math.round(ax)))) * 3;
+        for (let k = 0; k < 3; k++) data[i + k] = this.art[ai + k] + this.r.int(-noise, noise + 1);
+      } else {
+        for (let k = 0; k < 3; k++) data[i + k] = background[k] + this.r.int(-noise, noise + 1);
+      }
+      data[i + 3] = 255;
+    }
+    const H = [c, 0, ox, 0, c, oy, 0, 0, 1];
+    return { image: new RgbaImage(w, h, data), H };
+  }
+
   /** True sides of piece (col, row) in the puzzle's frame: [top, right, bottom, left], 'knob'/'hole'/'flat'. */
   sides(col, row) {
     const t = (d) => (d > 0 ? 'knob' : 'hole');

@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { LabImage } from '../src/engine/images.js';
 import { segment } from '../src/engine/segmenter.js';
 import { DEFAULT_PARAMS } from '../src/engine/solver.js';
-import { fits, pieceSides, rotateSides } from '../src/engine/shape.js';
+import { fits, pieceSides, rotateSides, slotShapes } from '../src/engine/shape.js';
 import { SyntheticPuzzle } from './synthetic.js';
 
 test('reads knobs, holes and flat sides of loose pieces (synthetic puzzle)', () => {
@@ -32,4 +32,31 @@ test('reads knobs, holes and flat sides of loose pieces (synthetic puzzle)', () 
   assert.ok(wrong <= 0.02 * 4 * n, `confidently wrong sides: ${wrong}`);
   assert.ok(sidesRight >= 0.9 * 4 * n, `side accuracy ${sidesRight}/${4 * n}`);
   assert.ok(exact >= 0.75 * n, `pieces fully right ${exact}/${n}`);
+});
+
+test('reads the shape each open slot next to the assembled pieces needs (synthetic board)', () => {
+  const puzzle = new SyntheticPuzzle(12, 9, 40, 5);
+  // An assembled border plus a few pieces inside it.
+  const placed = new Set();
+  for (let c = 0; c < 12; c++) for (let r = 0; r < 9; r++) if (c === 0 || r === 0 || c === 11 || r === 8 || (r === 1 && c < 4)) placed.add(`${c},${r}`);
+  const { image, H } = puzzle.boardPhoto(placed);
+  const slots = slotShapes({ photo: image, H, placed, grid: { cols: 12, rows: 9 }, background: { l: 8, a: 0, b: -2 }, threshold: 10 });
+  let right = 0, unsure = 0, wrong = 0;
+  for (const [k, need] of slots) {
+    const [c, r] = k.split(',').map(Number);
+    const truth = puzzle.sides(c, r);
+    need.forEach((s, side) => {
+      if (!s) return;
+      const [dc, dr] = [[0, -1], [1, 0], [0, 1], [-1, 0]][side];
+      if (!placed.has(`${c + dc},${r + dr}`)) return; // only sides facing a placed piece are read from the photo
+      if (s === truth[side]) right++; else wrong++;
+    });
+    need.forEach((s, side) => {
+      const [dc, dr] = [[0, -1], [1, 0], [0, 1], [-1, 0]][side];
+      if (!s && placed.has(`${c + dc},${r + dr}`)) unsure++;
+    });
+  }
+  console.log(`[slots] open slots=${slots.size} sides read right=${right} wrong=${wrong} unsure=${unsure}`);
+  assert.equal(wrong, 0);
+  assert.ok(right >= 0.9 * (right + unsure), `read ${right} of ${right + unsure}`);
 });
