@@ -787,7 +787,15 @@ async function saveComposite() {
 // ───────────────────────── Problem reports ─────────────────────────
 
 let appVersion = 'dev';
-fetch('version.json', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).then((v) => { if (v?.commit) appVersion = v.commit; }).catch(() => {});
+// Which build this is (written by the deploy workflow), shown at the bottom of the page and sent with reports.
+fetch('version.json', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).then((v) => {
+  if (v?.commit) appVersion = v.commit;
+  const when = v?.built ? new Date(v.built) : null;
+  const parts = [v?.commit ? `Version ${v.commit}` : 'Version: local copy'];
+  if (when && !isNaN(when)) parts.push(`updated ${when.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}`);
+  if (v?.preview) parts.push(`preview of ${v.preview}`);
+  $('appVersion').textContent = parts.join(' · ');
+}).catch(() => { $('appVersion').textContent = 'Version: local copy'; });
 
 let lastReport = null;
 

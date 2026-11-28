@@ -161,3 +161,4 @@ dialog::backdrop { background: #0008; }
 .badge { align-self: flex-start; padding: 4px 10px; border-radius: 999px; font-size: 0.85rem; font-weight: 700; }
 .badge.guess { background: #ffe8b3; color: #6b4300; border: 1px solid #f0b429; }
 @media (prefers-color-scheme: dark) { .badge.guess { background: #4a3400; color: #ffd98a; border-color: #b7860b; } }
+.version { text-align: center; margin-top: 24px; font-size: 0.8rem; }
