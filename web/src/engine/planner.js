@@ -50,7 +50,7 @@ export function nextPlacement({ grid, pieces, placed, excluded }) {
   const byCell = new Map();
   for (const p of pieces) {
     const pl = p.placement;
-    if (!pl || excluded.has(p.id)) continue;
+    if (!pl || excluded.has(p.id) || p.unclearOutline) continue; // outline probably not one whole piece
     const key = cellKey(pl.col, pl.row);
     if (placed.has(key)) continue; // that spot is already filled, so this match must be wrong
     const prev = byCell.get(key);

@@ -71,3 +71,11 @@ test('flags low-confidence suggestions and prefers detailed pieces over plain on
   const detailed = piece(2, 0, 1, 0.3);
   assert.equal(nextPlacement({ grid, pieces: [plain, detailed], placed, excluded: new Set() }).piece.id, 2);
 });
+
+test('pieces whose outline is probably not one whole piece are not suggested', () => {
+  const grid = { cols: 4, rows: 4 };
+  const piece = (id, col, row, confidence, extra = {}) => ({ id, placement: { col, row, confidence }, ...extra });
+  const pieces = [piece(1, 1, 0, 0.9, { unclearOutline: true }), piece(2, 2, 0, 0.5)];
+  const s = nextPlacement({ grid, pieces, placed: new Set(['0,0', '3,0']), excluded: new Set() });
+  assert.equal(s.piece.id, 2);
+});

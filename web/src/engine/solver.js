@@ -22,6 +22,8 @@ export const DEFAULT_PARAMS = Object.freeze({
   outlineShift: 1, // side outlines may be shifted along the side by up to this many steps (0.025 piece widths)
   outlineShiftCost: 0, // ... each costing this much per (piece width)² of shift
   fitGrid: true, // correct the board's grid to the placed pieces' straight edges before reading open slots
+  unclearAreaMin: 0.8, // a piece with 2+ unreadable sides whose outline area (in body²) is outside these
+  unclearAreaMax: 1.3, // ... limits isn't suggested: probably two touching pieces or part of one (median ~1.07)
   checkShift: 8, // the yes/no shape check of every placement is more forgiving: the board's grid can be off
   outlineFitLevel: 0.006, // side-outline mismatch below this counts as evidence for a fit, above as against
   shapeMismatchFactor: 0.3, // confidence is multiplied by this when a piece's sides contradict the puzzle's edge
@@ -283,12 +285,20 @@ export function scan(session, options = {}, progress = () => {}) {
       if (i % 4 === 0) progress(base + (span * i) / pieces.length, `Matching pieces in part ${S.scanned.length + 1} of ${S.order.length}`);
       let m = S.locator.locate(samples[i], S.color, fine && fine[i]);
       const shape = params.useShape ? { sides: pieceSides(p).sides, profiles: pieceProfiles(p).profiles } : null;
-      const bySlot = shape && S.slots && m ? matchSlots(S, shape, samples[i], fine && fine[i], m) : null;
+      // Two or more sides that can't be read usually mean the outline isn't one whole piece (two pieces touching,
+      // or part of one): don't place it by shape, whose evidence would then come from half the sides.
+      const unreadSides = shape ? shape.sides.filter((x) => x == null).length : 0;
+      const bySlot = shape && S.slots && m && unreadSides < 2 ? matchSlots(S, shape, samples[i], fine && fine[i], m) : null;
       if (bySlot) m = bySlot;
       const d = describePiece(S, p, m, S.pieces.length, ox, oy);
       if (shape) { d.sides = shape.sides; d.profiles = shape.profiles; }
       d.angle = p.angle;
       if (bySlot && d.placement) d.placement.byShape = true;
+      // ... and if its size is also off (a pair of pieces, or a fragment), don't suggest it at all.
+      if (unreadSides >= 2) {
+        const rel = polygonArea(d.outline) / d.bodySize ** 2;
+        if (rel > params.unclearAreaMax || rel < params.unclearAreaMin) d.unclearOutline = true;
+      }
       // Check every placement against the piece's shape: flat sides belong on the puzzle's edge, and an open
       // slot's neighbours say which knobs/holes and outlines fit.
       if (shape && d.placement) {
@@ -371,6 +381,13 @@ function matchSlots(S, shape, samples, fineSamples, global) {
   const confidence = second ? Math.min(1, Math.max(0, (second.t - best.t) / (Math.abs(second.t) + best.e))) : Math.min(1, global.confidence + 0.3);
   if (confidence <= global.confidence) return null;
   return { x: best.x, y: best.y, q: best.q, error: best.e, confidence };
+}
+
+/** Area of a closed polygon of {x, y} points. */
+function polygonArea(pts) {
+  let s = 0;
+  for (let i = 0; i < pts.length; i++) { const p = pts[i], q = pts[(i + 1) % pts.length]; s += p.x * q.y - q.x * p.y; }
+  return Math.abs(s) / 2;
 }
 
 /** Colour variation (Lab standard deviation) across a piece's samples. */
