@@ -102,11 +102,16 @@ function boundsOf(points, pad, imgW, imgH, minAspect = 0.75) {
   return { x: l, y: t, w: Math.max(1, r - l), h: Math.max(1, b - t) };
 }
 
+/** The pink/red highlights (piece outline, arrows, target spot) are drawn at this fraction of their width. */
+const HIGHLIGHT_SCALE = 0.5;
+
 function strokeTwice(ctx, color, width) {
+  const scale = color === MOVER ? HIGHLIGHT_SCALE : 1;
+  width *= scale;
   ctx.lineJoin = 'round';
   ctx.lineCap = 'round';
   ctx.strokeStyle = 'rgba(0,0,0,0.6)';
-  ctx.lineWidth = width + 2.5;
+  ctx.lineWidth = width + 2.5 * scale; // dark edging so the line shows on any picture
   ctx.stroke();
   ctx.strokeStyle = color;
   ctx.lineWidth = width;
