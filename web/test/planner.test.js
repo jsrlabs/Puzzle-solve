@@ -58,3 +58,16 @@ test('simulated session: every suggestion is correct and connected', () => {
   assert.ok(steps >= 3, `expected several placements, got ${steps}`);
   assert.ok(correct >= steps - 1, `${correct}/${steps} suggestions correct`);
 });
+
+test('flags low-confidence suggestions and prefers detailed pieces over plain ones', () => {
+  const placed = new Set([cellKey(0, 0)]);
+  const low = nextPlacement({ grid, pieces: [piece(0, 1, 0, 0.1)], placed, excluded: new Set() });
+  assert.equal(low.confident, false, '0.1 is only a guess');
+  assert.equal(low.score, 0.1);
+  const ok = nextPlacement({ grid, pieces: [piece(0, 1, 0, 0.3)], placed, excluded: new Set() });
+  assert.equal(ok.confident, true);
+  // A plain piece at 0.35 ranks below a detailed one at 0.3 (plain spots look alike).
+  const plain = { ...piece(1, 1, 0, 0.35), plain: true };
+  const detailed = piece(2, 0, 1, 0.3);
+  assert.equal(nextPlacement({ grid, pieces: [plain, detailed], placed, excluded: new Set() }).piece.id, 2);
+});

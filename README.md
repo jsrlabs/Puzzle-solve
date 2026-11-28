@@ -47,7 +47,9 @@ To get reports diagnosed, ask Claude in a session with access to this repository
 * Spread the pieces so they don't touch or overlap. Pieces lying on top of each other, or off the mat, are skipped.
 * Shoot from straight above in even light, without a flash, with the whole mat in the frame.
 * Enter the piece count printed on the box. If the app gets the layout wrong, enter the exact columns and rows.
-* Each suggestion shows a confidence level. Low-confidence suggestions are worth checking before you press the piece in.
+* Each suggestion shows its confidence, as a word and a number from 0 to 1.
+  * Below 0.2 a match is only a guess, so the app first looks at the rest of your photo for a better piece. If none exists, it offers the guess, labelled as one.
+  * Plain pieces (sky, water) are flagged and ranked below pieces with detail, because many spots look alike.
 
 ## Web app (`web/`)
 

@@ -396,7 +396,7 @@ function turnHint(up) {
 function confidenceWord(score) {
   if (score >= 0.5) return 'high';
   if (score >= 0.2) return 'medium';
-  return 'low (check that it really fits before pressing it in)';
+  return 'low';
 }
 
 function listWords(items) {
@@ -674,14 +674,19 @@ function renderResult() {
     $('scanMore').hidden = busy || left <= 0;
   }
 
-  const step = currentStep();
-  if (!step && left > 0 && !busy) { scanMore(); return; }
+  let step = currentStep();
+  // A low-confidence suggestion is only a guess: look at the rest of the photo for a better piece first, and
+  // only fall back to the guess once everything has been looked at.
+  if ((!step || !step.confident) && left > 0) {
+    if (!busy) { scanMore(); return; }
+    step = null;
+  }
   $('suggestion').hidden = !step;
   $('noSuggestion').hidden = !!step;
 
   if (!step) {
     if (busy) {
-      $('noSuggestionText').textContent = 'Looking at more of your photo for a piece that fits…';
+      $('noSuggestionText').textContent = 'Looking at more of your photo for a piece the app is sure about…';
       drawComposite($('compositeEmpty'), null);
       return;
     }
@@ -705,7 +710,10 @@ function renderResult() {
     ? `Turn it so the small arrow on the piece points the same way as the top of your puzzle: ${turnHint(p.up)}.`
     : `Turn it so the small arrow on the piece points to the top of the picture: ${turnHint(p.up)}.`;
   $('whereText').textContent = `Row ${pl.row + 1}, column ${pl.col + 1} of ${g.rows} × ${g.cols}.${isEdge(g, pl.col, pl.row) && step.kind !== 'corner' ? ' It is an edge piece.' : ''}`;
-  $('confText').textContent = `Confidence: ${confidenceWord(step.score)}`;
+  const notes = [];
+  if (p.plain) notes.push('This is a plain piece (like sky or water): many spots look alike, so check it fits before pressing it in.');
+  if (!step.confident) notes.push("It's only the app's best guess (no loose piece in your photo was a confident match), so check it fits before pressing it in.");
+  $('confText').textContent = `Confidence: ${confidenceWord(step.score)} (${step.score.toFixed(2)} on a scale from 0 to 1).${notes.length ? ' ' + notes.join(' ') : ''}`;
 
   drawComposite($('composite'), step);
   const zoom = boundsOf(shapeOf(p), p.bodySize * 0.7, pieces.width, pieces.height, 1);

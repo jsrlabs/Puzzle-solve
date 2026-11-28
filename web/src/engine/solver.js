@@ -13,6 +13,7 @@ export const DEFAULT_PARAMS = Object.freeze({
   overviewMaxDim: 2400, // reduced copy of the photo used to find the board and plan the sections
   sectionPx: 1600, // the full-resolution photo is scanned in sections about this size
   stopScore: 0.25, // stop scanning sections once a piece to place next scores this well
+  plainTexture: 9, // pieces with less colour variation than this count as plain (sky, water...)
   cellPx: 16, // pixels per puzzle cell in the internal box picture
   sampleGrid: 12, // samples per side taken from each piece body
   sampleSpan: 0.8, // fraction of the body that is sampled (avoids cut edges)
@@ -232,7 +233,12 @@ export function scan(session, options = {}, progress = () => {}) {
     pieces.forEach((p, i) => {
       if (i % 4 === 0) progress(base + (span * i) / pieces.length, `Matching pieces in part ${S.scanned.length + 1} of ${S.order.length}`);
       const m = S.locator.locate(samples[i], S.color, fine && fine[i]);
-      S.pieces.push(describePiece(S, p, m, S.pieces.length, ox, oy));
+      const d = describePiece(S, p, m, S.pieces.length, ox, oy);
+      // How much picture detail the piece has (sharpest samples available). Plain pieces
+      // (sky, water) look alike in many places, so matching can't place them reliably.
+      d.texture = textureOf(fine ? fine[i] : samples[i]);
+      d.plain = d.texture < params.plainTexture;
+      S.pieces.push(d);
       S.puzzlePos.push(m && fromBox(S.affine, m.x, m.y));
     });
     S.scanned.push(tile.index);
@@ -242,6 +248,20 @@ export function scan(session, options = {}, progress = () => {}) {
   }
   progress(1, 'Done');
   return result(S);
+}
+
+/** Colour variation (Lab standard deviation) across a piece's samples. */
+function textureOf(sm) {
+  const n = sm.l.length;
+  if (n < 2) return 0;
+  let v = 0;
+  for (const ch of [sm.l, sm.a, sm.b]) {
+    let m = 0;
+    for (let i = 0; i < n; i++) m += ch[i];
+    m /= n;
+    for (let i = 0; i < n; i++) v += (ch[i] - m) ** 2;
+  }
+  return Math.sqrt(v / n);
 }
 
 /** A loose piece in photo coordinates, with where it belongs. */
