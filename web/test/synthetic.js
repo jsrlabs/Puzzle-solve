@@ -22,11 +22,13 @@ export function rng(seed) {
 }
 
 export class SyntheticPuzzle {
-  constructor(cols, rows, cellPx = 40, seed = 1) {
+  /** opts.plainRows: paint the top rows as plain sky (almost no detail), like real puzzles' skies. */
+  constructor(cols, rows, cellPx = 40, seed = 1, opts = {}) {
     this.cols = cols; this.rows = rows; this.cellPx = cellPx;
     this.r = rng(seed);
     this.artW = cols * cellPx; this.artH = rows * cellPx;
     this.art = this.makeArt();
+    if (opts.plainRows) this.paintSky(opts.plainRows);
     this.hEdges = Array.from({ length: rows }, () => Array.from({ length: cols - 1 }, () => (this.r.bool() ? 1 : -1)));
     this.vEdges = Array.from({ length: rows - 1 }, () => Array.from({ length: cols }, () => (this.r.bool() ? 1 : -1)));
   }
@@ -131,6 +133,36 @@ export class SyntheticPuzzle {
     if (row < this.rows - 1) { const d = this.vEdges[row][col]; if (inCircle((col + 0.5) * b, (row + 1) * b + d * knobOff)) return d > 0; }
     if (row > 0) { const d = this.vEdges[row - 1][col]; if (inCircle((col + 0.5) * b, row * b + d * knobOff)) return d < 0; }
     return x >= col * b && x < (col + 1) * b && y >= row * b && y < (row + 1) * b;
+  }
+
+  /** Plain sky over the top `rows` rows: a gentle vertical gradient plus faint noise (no RNG use). */
+  paintSky(rows) {
+    const h = Math.min(this.artH, rows * this.cellPx);
+    for (let y = 0; y < h; y++) for (let x = 0; x < this.artW; x++) {
+      const t = y / h, n = Math.sin(x * 12.9898 + y * 78.233) * 43758.5453, j = (n - Math.floor(n) - 0.5) * 6;
+      const i = (y * this.artW + x) * 3;
+      this.art[i] = 205 - 25 * t + j; this.art[i + 1] = 215 - 15 * t + j; this.art[i + 2] = 230 - 5 * t + j;
+    }
+  }
+
+  /**
+   * A table photo: the assembled cells `placed` in place on a dark mat (left), and the loose pieces `loose`
+   * (cell indices, row-major) scattered to the right of it, same camera. Returns { image, truths, H }.
+   */
+  tablePhoto(placed, loose, { scale = 1.5 } = {}) {
+    const background = [20, 22, 25];
+    const board = this.boardPhoto(placed, { scale, background });
+    const pieces = this.piecesPhoto(0, { scale, indices: loose, background, gain: 1, offset: 0 });
+    const w = board.image.width + pieces.image.width, h = Math.max(board.image.height, pieces.image.height);
+    const data = new Uint8ClampedArray(w * h * 4);
+    for (let i = 0; i < w * h; i++) { data[i * 4] = background[0]; data[i * 4 + 1] = background[1]; data[i * 4 + 2] = background[2]; data[i * 4 + 3] = 255; }
+    const blit = (img, ox) => {
+      for (let y = 0; y < img.height; y++) data.set(img.data.subarray(y * img.width * 4, (y + 1) * img.width * 4), (y * w + ox) * 4);
+    };
+    blit(board.image, 0);
+    blit(pieces.image, board.image.width);
+    const truths = pieces.truths.map((t) => ({ ...t, center: { x: t.center.x + board.image.width, y: t.center.y } }));
+    return { image: new RgbaImage(w, h, data), truths, H: board.H };
   }
 
   /** Multi-octave value noise per channel plus small disks: a stand-in for a real picture. RGB bytes. */

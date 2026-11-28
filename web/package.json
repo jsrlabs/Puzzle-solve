@@ -7,7 +7,8 @@
   "scripts": {
     "start": "npx --yes serve -l 8080 .",
     "test": "node --test test/*.test.js",
-    "bench": "node test/bench-matching.js"
+    "bench": "node test/bench-matching.js",
+    "bench:shape": "node test/bench-shape.js"
   },
   "devDependencies": {
     "@techstark/opencv-js": "^4.10.0-release.1",

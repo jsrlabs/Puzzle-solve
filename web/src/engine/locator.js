@@ -227,6 +227,47 @@ export class PieceLocator {
     return best;
   }
 
+  /**
+   * Picture error of a piece at each of a few given spots (coarse box coordinates), in each of the 4 rotations:
+   * [{x, y, err: [q0..q3]}], each with a small local search (the spot may be slightly off). Used to compare
+   * the open slots next to the assembled puzzle. A cheap coarse pass picks the `keep` most promising spots;
+   * those are scored with the high-detail samples, the same scale as locate()'s errors.
+   */
+  errorsAt(spots, samples, color, fineSamples, keep = 6) {
+    const wl = this.params.lightnessWeight;
+    const score = (box, cell, sm, x0, y0, steps, stepPx) => {
+      const n = sm.u.length;
+      const cl = new Float32Array(n), ca = new Float32Array(n), cb = new Float32Array(n);
+      for (let i = 0; i < n; i++) {
+        cl[i] = (color.gainL * sm.l[i] + color.offL) * wl;
+        ca[i] = color.gainA * sm.a[i] + color.offA;
+        cb[i] = color.gainB * sm.b[i] + color.offB;
+      }
+      const err = [Infinity, Infinity, Infinity, Infinity];
+      for (let q = 0; q < 4; q++) {
+        const ox = new Float32Array(n), oy = new Float32Array(n);
+        for (let i = 0; i < n; i++) [ox[i], oy[i]] = rot(q, sm.u[i] * cell, sm.v[i] * cell);
+        for (let dy = -steps; dy <= steps; dy++) for (let dx = -steps; dx <= steps; dx++) {
+          const x = x0 + dx * stepPx, y = y0 + dy * stepPx;
+          let e = 0;
+          for (let i = 0; i < n; i++) {
+            const px = x + ox[i], py = y + oy[i];
+            const dl = box.l.sample(px, py) * wl - cl[i], da = box.a.sample(px, py) - ca[i], db = box.b.sample(px, py) - cb[i];
+            e += dl * dl + da * da + db * db;
+          }
+          if (e / n < err[q]) err[q] = e / n;
+        }
+      }
+      return err;
+    };
+    const coarse = spots.map((s) => ({ ...s, err: score(this.box, this.cell, samples, s.x, s.y, 1, this.cell * 0.08) }));
+    const useFine = this.fine && fineSamples && fineSamples.u.length >= 8;
+    if (!useFine) return coarse;
+    const { box, cell, ratio } = this.fine;
+    coarse.sort((a, b) => Math.min(...a.err) - Math.min(...b.err));
+    return coarse.slice(0, keep).map((s) => ({ ...s, err: score(box, cell, fineSamples, s.x * ratio, s.y * ratio, 2, cell * 0.05) }));
+  }
+
   /** Box colors under a match, for fitting the color model. */
   boxColorsAt(m, samples) {
     const n = samples.u.length, cell = this.cell;

@@ -1,11 +1,12 @@
 // Entry point of the solver: box picture + photo of the table (loose pieces, maybe the partly built puzzle)
 // -> where each loose piece goes, which cells are already placed. Pure JavaScript; runs in a Web Worker or Node.
 
-import { detectBoard, fromBox, gridFromBoard, IDENTITY_AFFINE, onBoard } from './board.js';
+import { detectBoard, fromBox, gridFromBoard, IDENTITY_AFFINE, onBoard, toBox } from './board.js';
 import { applyH } from './geometry.js';
 import { LabImage, median } from './images.js';
 import { PieceLocator } from './locator.js';
 import { nextPlacement } from './planner.js';
+import { fits, pieceSides, rotateSides, slotShapes } from './shape.js';
 import { detectPictureQuad } from './quad.js';
 import { inMask, segment } from './segmenter.js';
 
@@ -14,6 +15,9 @@ export const DEFAULT_PARAMS = Object.freeze({
   sectionPx: 1600, // the full-resolution photo is scanned in sections about this size
   stopScore: 0.25, // stop scanning sections once a piece to place next scores this well
   plainTexture: 9, // pieces with less colour variation than this count as plain (sky, water...)
+  useShape: true, // also match pieces to open slots by their knobs and holes (see shape.js)
+  shapeKeep: 6, // open slots looked at in detail per piece
+  shapeSlack: 1.3, // a slot can be this much worse than the best spot anywhere and still count
   cellPx: 16, // pixels per puzzle cell in the internal box picture
   sampleGrid: 12, // samples per side taken from each piece body
   sampleSpan: 0.8, // fraction of the body that is sampled (avoids cut edges)
@@ -162,8 +166,14 @@ export function prepare(box, photo, layout, progress = () => {}, params = DEFAUL
       up: { x: (t.x - c.x) / len, y: (t.y - c.y) / len }, // which way the top of the puzzle faces in the photo
     };
   }
+  // Open slots next to the assembled puzzle and the side shapes they need (for plain pieces, whose picture
+  // alone can't tell them apart).
+  const slots = boardInfo && params.useShape
+    ? slotShapes({ photo, H: boardInfo.H, placed: new Set(boardInfo.placed), grid, background, threshold: ovSeg.threshold })
+    : null;
   progress(1, 'Ready');
   return {
+    slots,
     params, box, photo, grid, cell, board, boardInfo, boxLab, locator, affine, boxCells, toPhoto, toFull, bodyFull,
     color: board ? board.color : null, tiles, order, first, given, scanned: [], pieces: [], puzzlePos: [], warnings,
     clumps: 0, cutOff: 0,
@@ -233,8 +243,13 @@ export function scan(session, options = {}, progress = () => {}) {
     }
     pieces.forEach((p, i) => {
       if (i % 4 === 0) progress(base + (span * i) / pieces.length, `Matching pieces in part ${S.scanned.length + 1} of ${S.order.length}`);
-      const m = S.locator.locate(samples[i], S.color, fine && fine[i]);
+      let m = S.locator.locate(samples[i], S.color, fine && fine[i]);
+      const sides = S.slots ? pieceSides(p).sides : null;
+      const bySlot = S.slots && m ? matchSlots(S, sides, samples[i], fine && fine[i], m) : null;
+      if (bySlot) m = bySlot;
       const d = describePiece(S, p, m, S.pieces.length, ox, oy);
+      if (sides) d.sides = sides;
+      if (bySlot && d.placement) d.placement.byShape = true;
       // How much picture detail the piece has (sharpest samples available). Plain pieces
       // (sky, water) look alike in many places, so matching can't place them reliably.
       d.texture = textureOf(fine ? fine[i] : samples[i]);
@@ -249,6 +264,38 @@ export function scan(session, options = {}, progress = () => {}) {
   }
   progress(1, 'Done');
   return result(S);
+}
+
+/**
+ * Where a piece fits among the open slots next to the assembled puzzle, using its shape and its picture.
+ * Only slots (and rotations) its knobs and holes fit are considered; among those the best picture match wins.
+ * Returns a match (like the locator's) when that's clearly better than the whole-picture search: a distinct
+ * winner among the slots, with a picture match nearly as good as the best anywhere. Otherwise null.
+ */
+function matchSlots(S, sides, samples, fineSamples, global) {
+  const { cell, affine, params } = S;
+  const spots = [];
+  for (const [key, need] of S.slots) {
+    const [c, r] = key.split(',').map(Number);
+    const qs = [0, 1, 2, 3].filter((q) => fits(rotateSides(sides, q), need));
+    if (qs.length === 0) continue;
+    const b = toBox(affine, (c + 0.5) * cell, (r + 0.5) * cell);
+    spots.push({ c, r, qs, x: b.x, y: b.y });
+  }
+  if (spots.length === 0) return null;
+  const scored = S.locator.errorsAt(spots, samples, S.color, fineSamples, params.shapeKeep)
+    .map((s) => {
+      const q = s.qs.reduce((a, b) => (s.err[b] < s.err[a] ? b : a));
+      return { ...s, q, e: s.err[q] };
+    })
+    .sort((a, b) => a.e - b.e);
+  const best = scored[0], second = scored[1];
+  if (!best || !Number.isFinite(best.e)) return null;
+  // The slot must match about as well as the best spot anywhere in the picture (the piece may belong elsewhere).
+  if (best.e > global.error * params.shapeSlack) return null;
+  const confidence = second ? Math.min(1, Math.max(0, 1 - best.e / second.e)) : Math.min(1, global.confidence + 0.3);
+  if (confidence <= global.confidence) return null;
+  return { x: best.x, y: best.y, q: best.q, error: best.e, confidence };
 }
 
 /** Colour variation (Lab standard deviation) across a piece's samples. */
