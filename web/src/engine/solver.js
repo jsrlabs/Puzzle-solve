@@ -6,7 +6,7 @@ import { applyH } from './geometry.js';
 import { LabImage, median } from './images.js';
 import { PieceLocator } from './locator.js';
 import { nextPlacement } from './planner.js';
-import { fits, pieceSides, rotateSides, slotShapes } from './shape.js';
+import { fits, outlineDistance, pieceProfiles, pieceSides, rotateSides, slotShapes, wantedOutline } from './shape.js';
 import { detectPictureQuad } from './quad.js';
 import { inMask, segment } from './segmenter.js';
 
@@ -18,6 +18,8 @@ export const DEFAULT_PARAMS = Object.freeze({
   useShape: true, // also match pieces to open slots by their knobs and holes (see shape.js)
   shapeKeep: 6, // open slots looked at in detail per piece
   shapeSlack: 1.3, // a slot can be this much worse than the best spot anywhere and still count
+  outlineWeight: 1000, // weight of side-outline mismatch against picture error when matching to open slots
+  outlineFitLevel: 0.006, // side-outline mismatch below this counts as evidence for a fit, above as against
   cellPx: 16, // pixels per puzzle cell in the internal box picture
   sampleGrid: 12, // samples per side taken from each piece body
   sampleSpan: 0.8, // fraction of the body that is sampled (avoids cut edges)
@@ -244,11 +246,12 @@ export function scan(session, options = {}, progress = () => {}) {
     pieces.forEach((p, i) => {
       if (i % 4 === 0) progress(base + (span * i) / pieces.length, `Matching pieces in part ${S.scanned.length + 1} of ${S.order.length}`);
       let m = S.locator.locate(samples[i], S.color, fine && fine[i]);
-      const sides = S.slots ? pieceSides(p).sides : null;
-      const bySlot = S.slots && m ? matchSlots(S, sides, samples[i], fine && fine[i], m) : null;
+      const shape = S.slots ? { sides: pieceSides(p).sides, profiles: pieceProfiles(p).profiles } : null;
+      const bySlot = shape && m ? matchSlots(S, shape, samples[i], fine && fine[i], m) : null;
       if (bySlot) m = bySlot;
       const d = describePiece(S, p, m, S.pieces.length, ox, oy);
-      if (sides) d.sides = sides;
+      if (shape) { d.sides = shape.sides; d.profiles = shape.profiles; }
+      d.angle = p.angle;
       if (bySlot && d.placement) d.placement.byShape = true;
       // How much picture detail the piece has (sharpest samples available). Plain pieces
       // (sky, water) look alike in many places, so matching can't place them reliably.
@@ -272,28 +275,49 @@ export function scan(session, options = {}, progress = () => {}) {
  * Returns a match (like the locator's) when that's clearly better than the whole-picture search: a distinct
  * winner among the slots, with a picture match nearly as good as the best anywhere. Otherwise null.
  */
-function matchSlots(S, sides, samples, fineSamples, global) {
+function matchSlots(S, shape, samples, fineSamples, global) {
   const { cell, affine, params } = S;
+  const { sides, profiles } = shape;
   const spots = [];
   for (const [key, need] of S.slots) {
     const [c, r] = key.split(',').map(Number);
     const qs = [0, 1, 2, 3].filter((q) => fits(rotateSides(sides, q), need));
     if (qs.length === 0) continue;
+    // Outline mismatch on the slot's known sides, per rotation (Infinity rules a rotation out).
+    const outline = [0, 1, 2, 3].map((q) => {
+      if (!qs.includes(q)) return Infinity;
+      let sum = 0;
+      for (let k = 0; k < 4; k++) {
+        const intr = need.profiles?.[k];
+        const prof = profiles[(k - q + 4) % 4];
+        if (!intr || !prof) continue;
+        const d = outlineDistance(prof, wantedOutline(intr));
+        // Each known side counts for the fit when it matches better than a plausible-fit level, and against
+        // when worse: two well-matching sides are stronger evidence than one.
+        if (d !== null) sum += d - params.outlineFitLevel;
+      }
+      return sum;
+    });
     const b = toBox(affine, (c + 0.5) * cell, (r + 0.5) * cell);
-    spots.push({ c, r, qs, x: b.x, y: b.y });
+    spots.push({ c, r, qs, outline, extra: outline.map((o) => params.outlineWeight * o), x: b.x, y: b.y });
   }
   if (spots.length === 0) return null;
   const scored = S.locator.errorsAt(spots, samples, S.color, fineSamples, params.shapeKeep)
     .map((s) => {
-      const q = s.qs.reduce((a, b) => (s.err[b] < s.err[a] ? b : a));
-      return { ...s, q, e: s.err[q] };
+      // Picture error plus outline mismatch (scaled: a good outline fit is ~0.002, a wrong one 0.01-0.1).
+      const total = s.err.map((e, q) => e + params.outlineWeight * s.outline[q]);
+      const q = [0, 1, 2, 3].reduce((a, b) => (total[b] < total[a] ? b : a));
+      return { ...s, q, e: s.err[q], t: total[q] };
     })
-    .sort((a, b) => a.e - b.e);
+    .filter((s) => Number.isFinite(s.t))
+    .sort((a, b) => a.t - b.t);
   const best = scored[0], second = scored[1];
-  if (!best || !Number.isFinite(best.e)) return null;
-  // The slot must match about as well as the best spot anywhere in the picture (the piece may belong elsewhere).
+  if (!best) return null;
+  // The slot's picture must match about as well as the best spot anywhere (the piece may belong elsewhere).
   if (best.e > global.error * params.shapeSlack) return null;
-  const confidence = second ? Math.min(1, Math.max(0, 1 - best.e / second.e)) : Math.min(1, global.confidence + 0.3);
+  // Totals can be negative (outline evidence), so measure the lead over the runner-up relative to the picture
+  // error scale.
+  const confidence = second ? Math.min(1, Math.max(0, (second.t - best.t) / (Math.abs(second.t) + best.e))) : Math.min(1, global.confidence + 0.3);
   if (confidence <= global.confidence) return null;
   return { x: best.x, y: best.y, q: best.q, error: best.e, confidence };
 }
@@ -332,6 +356,7 @@ function describePiece(S, p, m, id, ox, oy) {
     placement = {
       col,
       row,
+      q: m.q, // quarter turns from the piece's own frame to the puzzle's
       boxCenter: { x: boxCells.x0 + (col + 0.5) * boxCells.cw, y: boxCells.y0 + (row + 0.5) * boxCells.ch },
       boxCellSize: (boxCells.cw + boxCells.ch) / 2,
       photoTarget: toPhoto ? toPhoto((col + 0.5) * cell, (row + 0.5) * cell) : null,

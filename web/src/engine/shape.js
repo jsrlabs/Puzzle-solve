@@ -145,7 +145,7 @@ export function slotShapes({ photo, H, placed, grid, background, threshold }) {
       // into this cell (walking out from inside the neighbour until the mat). The grid can be a fraction of a
       // piece off, so look across a wider stretch than one cell and judge relative to the outline itself.
       const height = [];
-      for (let a = -0.7; a <= 0.701; a += 0.05) {
+      for (let a = -0.7; a <= 0.701; a += 0.025) {
         let h = null;
         for (let d = -0.45; d <= 1.0; d += 0.025) if (!at(d, a)) { h = d; break; }
         height.push({ a, h });
@@ -157,6 +157,13 @@ export function slotShapes({ photo, H, placed, grid, background, threshold }) {
       const mid = known.filter((p) => Math.abs(p.a) <= 0.35);
       if (mid.length === 0) return;
       const up = Math.max(...mid.map((p) => p.h)) - base, down = base - Math.min(...mid.map((p) => p.h));
+      // The neighbour's outline over the middle of the edge, relative to its straight part: how far it
+      // intrudes into this cell (+) or dips back (-), at positions PROFILE_AT along the edge (null = unknown).
+      need.profiles ??= [null, null, null, null];
+      need.profiles[k] = PROFILE_AT.map((pa) => {
+        const pt = height.find((p) => Math.abs(p.a - pa) < 0.0126);
+        return pt && pt.h !== null && pt.h > -0.44 ? pt.h - base : null;
+      });
       // A knob sticks out ~0.25-0.35 of a piece; anything much more is probably a loose piece lying there.
       if (up >= 0.15 && up <= 0.45 && down < 0.1) need[k] = HOLE;
       else if (down >= 0.15 && up < 0.1) need[k] = KNOB;
@@ -164,4 +171,129 @@ export function slotShapes({ photo, H, placed, grid, background, threshold }) {
     if (next) out.set(key(c, r), need);
   }
   return out;
+}
+
+// ───────────── Side outlines (finer than knob / hole / flat) ─────────────
+
+/**
+ * Positions along a side where outlines are compared, in piece widths from the side's middle. "Along" runs
+ * in the direction of the side's outward normal turned a quarter turn anticlockwise, i.e. (n.y, -n.x).
+ */
+export const PROFILE_AT = Array.from({ length: 33 }, (_, i) => -0.4 + i * 0.025);
+
+/** Full outline of a binary mask (Moore-neighbour tracing, clockwise in image coordinates), as [x, y] points. */
+function traceContour(mask, w, h) {
+  let start = -1;
+  for (let i = 0; i < mask.length; i++) if (mask[i]) { start = i; break; }
+  if (start < 0) return [];
+  const dirs = [[1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1], [1, -1]];
+  const at = (x, y) => x >= 0 && y >= 0 && x < w && y < h && mask[y * w + x];
+  const pts = [];
+  let x = start % w, y = (start / w) | 0, dir = 6;
+  const sx = x, sy = y;
+  for (let steps = 0; steps < 8 * (w + h) * 4; steps++) {
+    pts.push([x, y]);
+    let found = false;
+    for (let k = 0; k < 8; k++) {
+      const d = (dir + 6 + k) % 8;
+      const nx = x + dirs[d][0], ny = y + dirs[d][1];
+      if (at(nx, ny)) { x = nx; y = ny; dir = d; found = true; break; }
+    }
+    if (!found || (x === sx && y === sy && pts.length > 2)) break;
+  }
+  return pts;
+}
+
+/**
+ * The outline of each side of a loose piece, measured from the straight line between the side's two corners:
+ * how far it reaches out (+, a knob) or in (-, a hole) at each PROFILE_AT position (in side lengths from the
+ * middle). The four corners are found on the traced outline near the estimated body square's corners, as the
+ * points sticking out furthest along each diagonal (a piece's corners are its body's corners).
+ * @returns {{profiles: Array, corners: Array}} profiles: 4 arrays in the piece frame [top, right, bottom,
+ *   left] (null entries = unknown) or null per side; corners in image pixels [TL, TR, BR, BL] (piece frame)
+ */
+export function pieceProfiles(p) {
+  const b = p.bodySize;
+  const cu = Math.cos(p.angle), su = Math.sin(p.angle);
+  const contour = traceContour(p.mask, p.bboxW, p.bboxH).map(([x, y]) => [x + p.bboxX, y + p.bboxY]);
+  if (contour.length < 20) return { profiles: [null, null, null, null], corners: null };
+  // Piece-frame coordinates (u, v) of each outline point, relative to the body centre.
+  const uv = contour.map(([x, y]) => { const dx = x - p.cx, dy = y - p.cy; return [dx * cu + dy * su, -dx * su + dy * cu]; });
+  // How sharply the outline turns at each point (angle between the directions to points a little way back
+  // and ahead): a body corner turns ~90 degrees; knob flanks and necks turn gently.
+  const N = uv.length, k = Math.max(3, Math.round(contour.length * 0.012));
+  const turn = uv.map((pt, i) => {
+    const a = uv[(i - k + N) % N], c = uv[(i + k) % N];
+    const ax = a[0] - pt[0], ay = a[1] - pt[1], cx = c[0] - pt[0], cy = c[1] - pt[1];
+    return Math.acos(Math.max(-1, Math.min(1, (ax * cx + ay * cy) / (Math.hypot(ax, ay) * Math.hypot(cx, cy) || 1))));
+  });
+  const corners = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([su_, sv]) => {
+    let bestI = -1, best = -Infinity;
+    uv.forEach(([u, v], i) => {
+      // In this quarter of the piece; a sharp turn (knob tips and flanks turn gently); furthest out along the
+      // diagonal (necks between knob and body lie further in). The body estimate can be well off for pieces
+      // with four knobs, so don't rely on it beyond picking the quarter.
+      if (u * su_ < 0.15 * b || v * sv < 0.15 * b) return;
+      if (turn[i] > 2.2) return;
+      const score = (u * su_ + v * sv) / b - 0.1 * turn[i];
+      if (score > best) { best = score; bestI = i; }
+    });
+    return bestI < 0 ? null : uv[bestI];
+  });
+  const sideCorners = [[0, 1], [1, 2], [2, 3], [3, 0]]; // top: TL-TR, right: TR-BR, bottom: BR-BL, left: BL-TL
+  const profiles = sideCorners.map(([ia, ib], k) => {
+    const A = corners[ia], B = corners[ib];
+    if (!A || !B) return null;
+    const len = Math.hypot(B[0] - A[0], B[1] - A[1]);
+    if (len < 0.6 * b || len > 1.4 * b) return null;
+    const mid = [(A[0] + B[0]) / 2, (A[1] + B[1]) / 2];
+    const [du, dv] = DIRS[k];
+    // Outward normal of the line A-B (pointing away from the body centre) and the "along" direction.
+    let n = [(B[1] - A[1]) / len, -(B[0] - A[0]) / len];
+    if (n[0] * du + n[1] * dv < 0) n = [-n[0], -n[1]];
+    const al = [n[1], -n[0]];
+    // Outline points near this side, binned along it; knobs: furthest out, holes: furthest in.
+    const bins = PROFILE_AT.map(() => ({ max: -Infinity, min: Infinity, n: 0 }));
+    for (const [u, v] of uv) {
+      const rx = u - mid[0], ry = v - mid[1];
+      const along = (rx * al[0] + ry * al[1]) / len, out = (rx * n[0] + ry * n[1]) / len;
+      if (out < -0.45 || out > 0.45) continue;
+      // Only points belonging to this side: in its sector of the piece (between the diagonals).
+      if (u * du + v * dv < Math.abs(u * dv) + Math.abs(v * du)) continue;
+      const i = Math.round((along - PROFILE_AT[0]) / 0.025);
+      if (i < 0 || i >= bins.length) continue;
+      bins[i].max = Math.max(bins[i].max, out); bins[i].min = Math.min(bins[i].min, out); bins[i].n++;
+    }
+    return bins.map((bn) => (bn.n === 0 ? null : bn.max > 0.05 ? bn.max : bn.min < -0.05 ? bn.min : (bn.max + bn.min) / 2));
+  });
+  return { profiles, corners: corners.map((c) => c && { x: p.cx + c[0] * cu - c[1] * su, y: p.cy + c[0] * su + c[1] * cu }) };
+}
+
+/** The outline a piece side must have to fit against `intrusion` (a slot side's neighbour outline). */
+export function wantedOutline(intrusion) {
+  return intrusion.map((h) => (h === null ? null : -h));
+}
+
+/** A placed piece's side outline as seen from the slot beyond it (reversed direction, sign kept). */
+export function asIntrusion(outline) {
+  return outline.slice().reverse();
+}
+
+/**
+ * Mean squared difference between a piece side's outline and the wanted one, allowing a small shift along the
+ * side (the body square and the grid can each be a little off). Lower is better; null when too little overlaps.
+ */
+export function outlineDistance(outline, wanted, maxShift = 1) {
+  let best = null;
+  for (let sh = -maxShift; sh <= maxShift; sh++) {
+    let sum = 0, n = 0;
+    for (let i = 0; i < outline.length; i++) {
+      const j = i + sh;
+      if (j < 0 || j >= wanted.length || outline[i] === null || wanted[j] === null) continue;
+      sum += (outline[i] - wanted[j]) ** 2;
+      n++;
+    }
+    if (n >= outline.length * 0.6 && (best === null || sum / n < best)) best = sum / n;
+  }
+  return best;
 }

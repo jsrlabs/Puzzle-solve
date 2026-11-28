@@ -22,13 +22,26 @@ export function rng(seed) {
 }
 
 export class SyntheticPuzzle {
-  /** opts.plainRows: paint the top rows as plain sky (almost no detail), like real puzzles' skies. */
+  /**
+   * opts.plainRows: paint the top rows as plain sky (almost no detail), like real puzzles' skies.
+   * opts.varyKnobs: knobs differ in position, size and depth, like real cuts.
+   */
   constructor(cols, rows, cellPx = 40, seed = 1, opts = {}) {
     this.cols = cols; this.rows = rows; this.cellPx = cellPx;
     this.r = rng(seed);
     this.artW = cols * cellPx; this.artH = rows * cellPx;
     this.art = this.makeArt();
     if (opts.plainRows) this.paintSky(opts.plainRows);
+    if (opts.varyKnobs) {
+      // Real cuts vary: knobs sit off-centre, and differ in size and depth. (Own random stream, so the other
+      // tests' puzzles are unchanged.)
+      const kr = rng(seed * 7919 + 13);
+      const knob = () => ({ t: kr.range(-0.12, 0.12), r: kr.range(0.13, 0.2), off: kr.range(0.09, 0.15) });
+      this.knobs = {
+        h: Array.from({ length: rows }, () => Array.from({ length: cols - 1 }, knob)),
+        v: Array.from({ length: rows - 1 }, () => Array.from({ length: cols }, knob)),
+      };
+    }
     this.hEdges = Array.from({ length: rows }, () => Array.from({ length: cols - 1 }, () => (this.r.bool() ? 1 : -1)));
     this.vEdges = Array.from({ length: rows - 1 }, () => Array.from({ length: cols }, () => (this.r.bool() ? 1 : -1)));
   }
@@ -126,12 +139,14 @@ export class SyntheticPuzzle {
 
   /** Square body plus/minus round knobs. */
   inPiece(x, y, col, row) {
-    const b = this.cellPx, knobR = 0.17 * b, knobOff = 0.13 * b;
-    const inCircle = (cx, cy) => (x - cx) ** 2 + (y - cy) ** 2 <= knobR * knobR;
-    if (col < this.cols - 1) { const d = this.hEdges[row][col]; if (inCircle((col + 1) * b + d * knobOff, (row + 0.5) * b)) return d > 0; }
-    if (col > 0) { const d = this.hEdges[row][col - 1]; if (inCircle(col * b + d * knobOff, (row + 0.5) * b)) return d < 0; }
-    if (row < this.rows - 1) { const d = this.vEdges[row][col]; if (inCircle((col + 0.5) * b, (row + 1) * b + d * knobOff)) return d > 0; }
-    if (row > 0) { const d = this.vEdges[row - 1][col]; if (inCircle((col + 0.5) * b, row * b + d * knobOff)) return d < 0; }
+    const b = this.cellPx;
+    // Knob geometry per edge: shift along the edge, radius and how far it sticks out (fixed unless varyKnobs).
+    const g = (kind, r, c) => this.knobs?.[kind][r][c] ?? { t: 0, r: 0.17, off: 0.13 };
+    const inCircle = (cx, cy, k) => (x - cx) ** 2 + (y - cy) ** 2 <= (k.r * b) ** 2;
+    if (col < this.cols - 1) { const d = this.hEdges[row][col], k = g('h', row, col); if (inCircle((col + 1) * b + d * k.off * b, (row + 0.5 + k.t) * b, k)) return d > 0; }
+    if (col > 0) { const d = this.hEdges[row][col - 1], k = g('h', row, col - 1); if (inCircle(col * b + d * k.off * b, (row + 0.5 + k.t) * b, k)) return d < 0; }
+    if (row < this.rows - 1) { const d = this.vEdges[row][col], k = g('v', row, col); if (inCircle((col + 0.5 + k.t) * b, (row + 1) * b + d * k.off * b, k)) return d > 0; }
+    if (row > 0) { const d = this.vEdges[row - 1][col], k = g('v', row - 1, col); if (inCircle((col + 0.5 + k.t) * b, row * b + d * k.off * b, k)) return d < 0; }
     return x >= col * b && x < (col + 1) * b && y >= row * b && y < (row + 1) * b;
   }
 

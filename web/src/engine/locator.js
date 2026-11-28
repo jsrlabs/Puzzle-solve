@@ -230,8 +230,9 @@ export class PieceLocator {
   /**
    * Picture error of a piece at each of a few given spots (coarse box coordinates), in each of the 4 rotations:
    * [{x, y, err: [q0..q3]}], each with a small local search (the spot may be slightly off). Used to compare
-   * the open slots next to the assembled puzzle. A cheap coarse pass picks the `keep` most promising spots;
-   * those are scored with the high-detail samples, the same scale as locate()'s errors.
+   * the open slots next to the assembled puzzle. A cheap coarse pass picks the `keep` most promising spots
+   * (picture error plus the spot's optional per-rotation `extra` cost); those are scored with the high-detail
+   * samples, the same scale as locate()'s errors.
    */
   errorsAt(spots, samples, color, fineSamples, keep = 6) {
     const wl = this.params.lightnessWeight;
@@ -264,7 +265,10 @@ export class PieceLocator {
     const useFine = this.fine && fineSamples && fineSamples.u.length >= 8;
     if (!useFine) return coarse;
     const { box, cell, ratio } = this.fine;
-    coarse.sort((a, b) => Math.min(...a.err) - Math.min(...b.err));
+    // Shortlist by picture error plus any extra cost the caller attached per rotation (e.g. outline mismatch):
+    // for plain pieces the picture alone can't tell the spots apart.
+    const cost = (s) => Math.min(...s.err.map((e, q) => e + (s.extra ? s.extra[q] : 0)));
+    coarse.sort((a, b) => cost(a) - cost(b));
     return coarse.slice(0, keep).map((s) => ({ ...s, err: score(box, cell, fineSamples, s.x * ratio, s.y * ratio, 2, cell * 0.05) }));
   }
 

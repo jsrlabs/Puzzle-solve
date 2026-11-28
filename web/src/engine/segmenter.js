@@ -425,7 +425,7 @@ function measurePiece(id, blob, pixels, imgW) {
     return { angle, uc, vc, bodyW: 2 * hw, bodyH: 2 * hh, score: score + squareness * 2, hu: histU.slice(), hv: histV.slice() };
   };
   const soft = new Plane(bw, bh, Float32Array.from(local)).boxBlur(2);
-  let c4 = 0, s4 = 0;
+  let c4 = 0, s4 = 0, magSum = 0;
   for (let y = 1; y < bh - 1; y++) for (let x = 1; x < bw - 1; x++) {
     const v = soft.get(x, y);
     if (v < 0.15 || v > 0.85) continue;
@@ -433,7 +433,7 @@ function measurePiece(id, blob, pixels, imgW) {
     const mag = Math.hypot(gx, gy);
     if (mag < 1e-6) continue;
     const t = Math.atan2(gy, gx);
-    c4 += mag * Math.cos(4 * t); s4 += mag * Math.sin(4 * t);
+    c4 += mag * Math.cos(4 * t); s4 += mag * Math.sin(4 * t); magSum += mag;
   }
   const rect = minAreaRect(local, bw, bh);
   const candidates = [Math.atan2(s4, c4) / 4];
@@ -441,6 +441,11 @@ function measurePiece(id, blob, pixels, imgW) {
   let fit = null;
   for (const a0 of candidates) for (const d of [0, -3, 3]) {
     const f = fitAt(a0 + (d * Math.PI) / 180);
+    // How well the outline's straight runs line up with this angle (+1) or run diagonal to it (-1); round knobs
+    // don't favour either. Stops a piece with four knobs being taken as a square turned 45 degrees (its knob
+    // tips then look like body corners).
+    const aligned = magSum > 0 ? (c4 * Math.cos(4 * f.angle) + s4 * Math.sin(4 * f.angle)) / magSum : 0;
+    f.score += 4 * aligned;
     if (!fit || f.score > fit.score) fit = f;
   }
   let angle = fit.angle;

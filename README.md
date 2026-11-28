@@ -115,6 +115,12 @@ box straightening or board detection).
    * A rotation-independent mean-color prefilter keeps this fast.
    * Run two passes. The second pass uses a color correction fitted on the first pass's confident matches, which compensates for lighting differences.
    * Confidence is how much better the best location is than the runner-up.
+2a. **Use the piece's shape** (`shape.js`, on by default; `useShape` in `DEFAULT_PARAMS`). This mostly helps plain pieces (sky, water), whose colours fit many spots:
+   * Trace each loose piece's outline, find its four corners from the turning angle, and read each side's profile (knob, hole or flat, and the exact curve) against the corner-to-corner line.
+   * Read each open slot next to the started puzzle from the outline of the placed neighbours in the table photo: what the slot needs on each side, and the curve it must mirror.
+   * For each piece and rotation that fits a slot's knob/hole needs, add an outline-mismatch cost to the colour error, and re-rank. Pieces placed this way are marked `byShape`.
+   * Benchmark (`npm run bench:shape`, synthetic puzzle with a plain sky row and varied knobs): plain pieces placed right went from 1 of 12 (colour only) to 9 of 12 (with outlines).
+   * OpenCV's `matchShapes` (Hu moments) was tried for comparing side curves. It ranked about the same as the simple squared-difference used here, so OpenCV (about 10 MB) isn't used.
 2b. **Find the started puzzle** (`board.js`):
    * The assembled part is the table photo's best "picture quadrilateral" (same detector as for the box).
    * The box picture is aligned to it in each possible rotation: a scale/shift registration (box art is often cropped a little differently from the real puzzle), then a fine-tuning of the four corners.
@@ -134,6 +140,5 @@ box straightening or board detection).
 * It assumes a roughly rectangular grid of similar-sized pieces. Irregular (whimsy) cuts won't map well.
 * Large areas of flat color, such as sky, are inherently ambiguous. Their suggestions get low confidence.
 * Possible next steps:
-  * Detect edge pieces from their flat sides.
-  * Use the shape of the knobs to confirm that two pieces fit.
-  * Support photos of the partly built puzzle, to suggest pieces that attach to it.
+  * Remember the outlines of pieces placed during a session, so slots next to them can be matched by shape too (now only the photographed board is used).
+  * Rank pieces per slot, not only slots per piece.
