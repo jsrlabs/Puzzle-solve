@@ -79,6 +79,17 @@ export class SyntheticPuzzle {
     return { image: new RgbaImage(w, h, data), truths };
   }
 
+  /** True sides of piece (col, row) in the puzzle's frame: [top, right, bottom, left], 'knob'/'hole'/'flat'. */
+  sides(col, row) {
+    const t = (d) => (d > 0 ? 'knob' : 'hole');
+    return [
+      row > 0 ? t(-this.vEdges[row - 1][col]) : 'flat',
+      col < this.cols - 1 ? t(this.hEdges[row][col]) : 'flat',
+      row < this.rows - 1 ? t(this.vEdges[row][col]) : 'flat',
+      col > 0 ? t(-this.hEdges[row][col - 1]) : 'flat',
+    ];
+  }
+
   /** Square body plus/minus round knobs. */
   inPiece(x, y, col, row) {
     const b = this.cellPx, knobR = 0.17 * b, knobOff = 0.13 * b;

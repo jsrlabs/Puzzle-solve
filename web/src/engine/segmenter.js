@@ -224,7 +224,8 @@ function splitTouching(mask, w, h, typicalArea, atEdge, atAnySide) {
   const labels = new Int32Array(w * h).fill(-1);
   let regionCount = 0;
   const regionComp = []; // blob each region came from
-  const regionOfComp = comps.map((c, k) => (c.area <= typicalArea * 1.5 ? (regionComp.push(k), regionCount++) : -1));
+  const regionSplit = []; // was the region cut out of a bigger blob (touching pieces)?
+  const regionOfComp = comps.map((c, k) => (c.area <= typicalArea * 1.5 ? (regionComp.push(k), regionSplit.push(false), regionCount++) : -1));
   for (let i = 0; i < labels.length; i++) if (compOf[i] >= 0 && regionOfComp[compOf[i]] >= 0) labels[i] = regionOfComp[compOf[i]];
 
   const body = Math.sqrt(typicalArea);
@@ -257,6 +258,7 @@ function splitTouching(mask, w, h, typicalArea, atEdge, atAnySide) {
     grid.get(key).push(i);
     labels[i] = regionCount++;
     regionComp.push(compOf[i]);
+    regionSplit.push(true);
     PQ.push(i, dt[i]);
   }
   // Priority flood: always extend the region at the highest remaining distance value.
@@ -294,6 +296,7 @@ function splitTouching(mask, w, h, typicalArea, atEdge, atAnySide) {
     // cut off by the edge) is excluded; so is a piece cut by a section boundary (its neighbour section has it).
     touches: atEdge(comps[regionComp[k]]),
     cut: atAnySide(r),
+    split: regionSplit[k],
   })).filter((r) => r.area > 0);
 }
 
@@ -462,6 +465,7 @@ function measurePiece(id, blob, pixels, imgW) {
     spanU: span(histU),
     spanV: span(histV),
     angle,
+    split: !!blob.split, // separated from touching pieces: a straight cut may look like a flat side
     fitScore: fit.score, // up to 10: corners solid, outside corners empty, square body
     outline: traceOutline(local, bw, bh).map(([x, y]) => [x + bx, y + by]),
   };
