@@ -290,20 +290,22 @@ function updateGridInfo() {
 // ───────────────────────── Running the solver ─────────────────────────
 
 let worker = null;
-let busy = false; // the worker is analysing (initial run or looking at more of the photo)
+let busy = false; // first analysis running (setup screen shows progress)
+let scanning = false; // looking at the rest of the photo in the background (result screen stays usable)
 let jobId = 0;
 
 function cancelAnalysis() {
   worker?.terminate();
   worker = null;
   busy = false;
+  scanning = false;
   $('progress').hidden = true;
   updateGridInfo();
 }
 
-/** Progress from the worker: on the setup screen for the first run, on the result screen when scanning more. */
+/** Progress from the worker: on the setup screen for the first run, in the result screen's status line after. */
 function showProgress(fraction, message) {
-  const onResult = !$('result').hidden;
+  const onResult = !$('result').hidden && !busy;
   $(onResult ? 'scanMsg' : 'progressMsg').textContent = message;
   $(onResult ? 'scanFill' : 'progressFill').style.width = `${Math.round(fraction * 100)}%`;
 }
@@ -318,6 +320,7 @@ function runAnalysis() {
   worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
   const id = ++jobId;
   busy = true;
+  scanning = false;
   $('progress').hidden = false;
   showProgress(0, 'Starting…');
   updateGridInfo();
@@ -325,22 +328,24 @@ function runAnalysis() {
     const msg = e.data;
     if (msg.id !== jobId) return;
     if (msg.type === 'progress') return showProgress(msg.fraction, msg.message);
-    busy = false;
-    $('progress').hidden = true;
-    updateGridInfo();
     if (msg.type === 'error') {
-      worker?.terminate();
-      worker = null;
+      cancelAnalysis();
       return showError(`Analysis failed: ${msg.message}`);
     }
     const g = msg.result.grid;
     if (msg.kind === 'start') {
+      busy = false;
+      $('progress').hidden = true;
+      updateGridInfo();
       if (!state.boardGrid || state.boardGrid.cols !== g.cols || state.boardGrid.rows !== g.rows) state.placed.clear();
       state.boardGrid = g;
-      state.analyzedBox = cropped;
+      // The engine may re-draw the box picture so it lines up exactly with the puzzle on the table.
+      state.analyzedBox = msg.result.boxImage ? rgbaToCanvas(msg.result.boxImage) : cropped;
       state.usedPieces.clear();
       state.skipped.clear();
+      state.pinnedId = null;
     }
+    scanning = !msg.done;
     // Cells the app saw already assembled in the photo.
     for (const key of msg.result.board?.placed ?? []) state.placed.add(key);
     state.analysis = msg.result;
@@ -351,22 +356,8 @@ function runAnalysis() {
     cancelAnalysis();
     showError(`Analysis failed: ${e.message || 'the background worker crashed (the photos may be too large).'}`);
   };
-  // The worker gets the full-resolution photos; it scans the table photo in sections and stops at the first
-  // section that gives a good next piece.
-  worker.postMessage({ type: 'start', id, box, pieces, grid, placed: [...state.placed], excluded: [] }, [box.data.buffer, pieces.data.buffer]);
-}
-
-/** Parts of the table photo not looked at yet. */
-const sectionsLeft = () => (state.analysis?.scan ? state.analysis.scan.total - state.analysis.scan.scanned : 0);
-
-/** Asks the worker to look at more sections of the photo (keeps going until it finds a piece to place). */
-function scanMore() {
-  if (!worker || busy || sectionsLeft() <= 0) return;
-  busy = true;
-  jobId++;
-  showProgress(0, 'Looking at more of your photo…');
-  renderResult();
-  worker.postMessage({ type: 'more', id: jobId, placed: [...state.placed], excluded: [...state.usedPieces, ...state.skipped] });
+  // The worker answers after the first part of the photo, then keeps looking at the rest in the background.
+  worker.postMessage({ type: 'start', id, box, pieces, grid }, [box.data.buffer, pieces.data.buffer]);
 }
 
 // ───────────────────────── Result screen ─────────────────────────
@@ -378,7 +369,20 @@ function currentStep() {
   const a = state.analysis;
   if (!a) return null;
   const excluded = new Set([...state.usedPieces, ...state.skipped]);
-  return nextPlacement({ grid: a.grid, pieces: a.pieces, placed: state.placed, excluded });
+  const best = nextPlacement({ grid: a.grid, pieces: a.pieces, placed: state.placed, excluded });
+  // Keep showing the same piece while the rest of the photo is looked at in the background (the suggestion
+  // shouldn't change under you while you're placing it); new finds are used from your next tap.
+  if (state.pinnedId != null && !excluded.has(state.pinnedId)) {
+    const pinned = a.pieces.find((p) => p.id === state.pinnedId);
+    const step = pinned && nextPlacement({ grid: a.grid, pieces: [pinned], placed: state.placed, excluded });
+    if (step) {
+      // Offer to switch when the shown piece is only a guess and a confident one has turned up since.
+      step.better = best && best.piece.id !== step.piece.id && best.confident && !step.confident ? best : null;
+      return step;
+    }
+  }
+  state.pinnedId = best ? best.piece.id : null;
+  return best;
 }
 
 /** How far to turn a piece, given where its top currently points in the photo. */
@@ -662,31 +666,24 @@ function renderResult() {
   $('boardInfo').textContent = `${state.placed.size} of ${g.cols * g.rows} pieces on your board (${g.cols} columns × ${g.rows} rows).${seen}`;
   renderBoardEditor();
 
-  // How much of the photo has been looked at; more is scanned automatically when the suggestions run out.
-  const left = sectionsLeft();
+  // How much of the photo has been looked at (the rest is looked at in the background).
   const sc = a.scan;
   $('scanStatus').hidden = !sc;
   if (sc) {
-    $('scanInfo').textContent = left > 0
-      ? `Looked at ${sc.scanned} of ${sc.total} parts of your photo so far.`
+    $('scanInfo').textContent = scanning
+      ? `Looked at ${sc.scanned} of ${sc.total} parts of your photo; looking at the rest in the background.`
       : `Looked at all ${sc.total} parts of your photo.`;
-    $('scanBar').hidden = !busy;
-    $('scanMore').hidden = busy || left <= 0;
+    $('scanBar').hidden = !scanning;
   }
 
-  let step = currentStep();
-  // A low-confidence suggestion is only a guess: look at the rest of the photo for a better piece first, and
-  // only fall back to the guess once everything has been looked at.
-  if ((!step || !step.confident) && left > 0) {
-    if (!busy) { scanMore(); return; }
-    step = null;
-  }
+  const step = currentStep();
   $('suggestion').hidden = !step;
   $('noSuggestion').hidden = !!step;
+  $('betterPiece').hidden = !step?.better;
 
   if (!step) {
-    if (busy) {
-      $('noSuggestionText').textContent = 'Looking at more of your photo for a piece the app is sure about…';
+    if (scanning) {
+      $('noSuggestionText').textContent = 'Still looking at the rest of your photo for a piece that fits…';
       drawComposite($('compositeEmpty'), null);
       return;
     }
@@ -712,7 +709,11 @@ function renderResult() {
   $('whereText').textContent = `Row ${pl.row + 1}, column ${pl.col + 1} of ${g.rows} × ${g.cols}.${isEdge(g, pl.col, pl.row) && step.kind !== 'corner' ? ' It is an edge piece.' : ''}`;
   const notes = [];
   if (p.plain) notes.push('This is a plain piece (like sky or water): many spots look alike, so check it fits before pressing it in.');
-  if (!step.confident) notes.push("It's only the app's best guess (no loose piece in your photo was a confident match), so check it fits before pressing it in.");
+  if (!step.confident) {
+    notes.push(scanning
+      ? "It's only the app's best guess so far; it's still looking at the rest of your photo, so a better piece may turn up."
+      : "It's only the app's best guess (no loose piece in your photo was a confident match), so check it fits before pressing it in.");
+  }
   $('confText').textContent = `Confidence: ${confidenceWord(step.score)} (${step.score.toFixed(2)} on a scale from 0 to 1).${notes.length ? ' ' + notes.join(' ') : ''}`;
 
   drawComposite($('composite'), step);
@@ -879,7 +880,7 @@ function init() {
   $('cancel').addEventListener('click', cancelAnalysis);
   $('backToResult').addEventListener('click', () => showScreen('result'));
   $('back').addEventListener('click', () => showScreen('setup'));
-  $('scanMore').addEventListener('click', scanMore);
+  $('betterPiece').addEventListener('click', () => { state.pinnedId = null; renderResult(); });
   setupReport();
   $('placed').addEventListener('click', () => {
     const s = currentStep();

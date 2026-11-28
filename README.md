@@ -22,7 +22,9 @@ Then it tells you which **one piece** to place next:
 * An arrow drawn on the piece shows which way is "up" (the top of your puzzle), and the text says how far to turn it.
 * Close-ups show the piece and where it goes, both in the box picture and on your table. **Save image** shares or downloads the composite.
 
-Photos are analysed at full resolution (up to 4096 px), in sections: the app first looks at a reduced copy of the whole photo (to find your board and the layout), then scans the busiest part of the table at full detail and shows the first good piece as soon as it has one. When you run out of suggestions it automatically looks at the next part of the photo; **Look at the rest of the photo** does that on request.
+Photos are analysed at full resolution (up to 4096 px), in sections. The app first looks at a reduced copy of the whole photo, to find your board and the layout. Then it scans the busiest part of the table at full detail and shows a suggestion straight away.
+
+The other parts of the photo are scanned in the background while you work. The suggestion on screen doesn't change under you; newly found pieces are used from your next tap. If the shown piece is only a guess and a confident one turns up meanwhile, a button offers to switch to it.
 
 Tap **Placed it! Next** for the next piece. When none of the loose pieces connect any more, take a new photo; your board progress is kept. You can fix the app's idea of what is placed with **Mark pieces already placed**.
 

@@ -1,12 +1,12 @@
-// Runs the solver off the main thread so the page stays responsive. Keeps the prepared session, so the app
-// can ask it to look at more sections of the photo later ("more") without starting over.
+// Runs the solver off the main thread so the page stays responsive.
+// On "start" it sends a first result as soon as the busiest part of the table photo has been looked at, then
+// keeps looking at the other parts in the background, sending an updated result ("update") after each one.
 import { RgbaImage } from './engine/images.js';
 import { prepare, scan } from './engine/solver.js';
 
-let session = null;
-
 self.onmessage = (e) => {
   const msg = e.data;
+  if (msg.type !== 'start') return;
   let lastPost = 0;
   const progress = (from, to) => (fraction, message) => {
     const now = Date.now();
@@ -16,20 +16,21 @@ self.onmessage = (e) => {
     }
   };
   try {
-    if (msg.type === 'start') {
-      session = null;
-      session = prepare(
-        new RgbaImage(msg.box.width, msg.box.height, msg.box.data),
-        new RgbaImage(msg.pieces.width, msg.pieces.height, msg.pieces.data),
-        msg.grid,
-        progress(0, 0.6),
-      );
-      const result = scan(session, { placed: msg.placed, excluded: msg.excluded }, progress(0.6, 1));
-      self.postMessage({ id: msg.id, type: 'result', kind: 'start', result });
-    } else if (msg.type === 'more') {
-      if (!session) throw new Error('Nothing to continue: analyse the photos first.');
-      const result = scan(session, { placed: msg.placed, excluded: msg.excluded }, progress(0, 1));
-      self.postMessage({ id: msg.id, type: 'result', kind: 'more', result });
+    const session = prepare(
+      new RgbaImage(msg.box.width, msg.box.height, msg.box.data),
+      new RgbaImage(msg.pieces.width, msg.pieces.height, msg.pieces.data),
+      msg.grid,
+      progress(0, 0.7),
+    );
+    // First part of the photo: answer right away.
+    let result = scan(session, { maxSections: 1, stopScore: Infinity }, progress(0.7, 1));
+    self.postMessage({ id: msg.id, type: 'result', kind: 'start', result, done: result.scan.scanned >= result.scan.total });
+    // The rest, one part at a time, in the background.
+    while (result.scan.scanned < result.scan.total) {
+      const n = result.scan.scanned, total = result.scan.total;
+      result = scan(session, { maxSections: 1, stopScore: Infinity }, progress(n / total, (n + 1) / total));
+      result.boxImage = null; // already sent with the first result
+      self.postMessage({ id: msg.id, type: 'result', kind: 'update', result, done: result.scan.scanned >= total });
     }
   } catch (err) {
     self.postMessage({ id: msg.id, type: 'error', message: String(err?.message ?? err) });

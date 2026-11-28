@@ -181,8 +181,9 @@ function segmentTile(photo, tile, params, given) {
 /**
  * Step 2: scans sections (busiest first) at full resolution, matching their loose pieces, until a piece that
  * can be placed next scores at least `stopScore` (or all sections are done). Call again to look further.
- * @param {{placed?: string[], excluded?: number[], stopScore?: number}} options cells already on the user's
- *   board and pieces already used or skipped (so they don't count as a find)
+ * @param {{placed?: string[], excluded?: number[], stopScore?: number, maxSections?: number}} options cells
+ *   already on the user's board and pieces already used or skipped (so they don't count as a find); at most
+ *   `maxSections` sections are scanned in this call
  * @returns the analysis so far: { grid, pieces, suggestions, warnings, board, boxCells, scan }
  */
 export function scan(session, options = {}, progress = () => {}) {
@@ -190,7 +191,7 @@ export function scan(session, options = {}, progress = () => {}) {
   const stopScore = options.stopScore ?? params.stopScore;
   const placed = new Set([...(S.boardInfo?.placed ?? []), ...(options.placed ?? [])]);
   const excluded = new Set(options.excluded ?? []);
-  const todo = S.order.filter((i) => !S.scanned.includes(i));
+  const todo = S.order.filter((i) => !S.scanned.includes(i)).slice(0, options.maxSections ?? Infinity);
   for (let k = 0; k < todo.length; k++) {
     const tile = S.tiles[todo[k]];
     const base = k / todo.length, span = 1 / todo.length;
