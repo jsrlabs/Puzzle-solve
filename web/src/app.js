@@ -742,6 +742,12 @@ function renderResult() {
   $('whereText').textContent = `Row ${pl.row + 1}, column ${pl.col + 1} of ${g.rows} × ${g.cols}.${isEdge(g, pl.col, pl.row) && step.kind !== 'corner' ? ' It is an edge piece.' : ''}`;
   const notes = [];
   if (p.plain) notes.push('This is a plain piece (like sky or water): many spots look alike, so check it fits before pressing it in.');
+  // Warn only when the piece's sides contradict the puzzle's outer edge; disagreements with an open slot's
+  // neighbours depend on how well the board's grid lines up, so they only lower the confidence a little.
+  if (pl.edgeConflict) notes.push(`Its shape may not fit there (${pl.shapeReasons.find((r) => r.includes('edge'))}), so check before pressing it in.`);
+  else if (pl.shapeReasons) { /* weak evidence: no note */ }
+  else if (pl.byShape) notes.push('Picked using the piece\'s shape as well as its picture: its knobs and holes fit the gap.');
+  else if (pl.outlineMismatch != null) notes.push('Its knobs and holes fit the gap.');
   if (!step.confident) notes.push('No loose piece in your photo was a confident match, so this is the best of the guesses.');
   $('confText').textContent = `Confidence: ${confidenceWord(step.score)} (${step.score.toFixed(2)} on a scale from 0 to 1).${notes.length ? ' ' + notes.join(' ') : ''}`;
 

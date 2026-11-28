@@ -118,7 +118,13 @@ box straightening or board detection).
 2a. **Use the piece's shape** (`shape.js`, on by default; `useShape` in `DEFAULT_PARAMS`). This mostly helps plain pieces (sky, water), whose colours fit many spots:
    * Trace each loose piece's outline, find its four corners from the turning angle, and read each side's profile (knob, hole or flat, and the exact curve) against the corner-to-corner line.
    * Read each open slot next to the started puzzle from the outline of the placed neighbours in the table photo: what the slot needs on each side, and the curve it must mirror.
+   * Slots are read only next to a sizeable connected part of the assembled puzzle (6+ cells), so a loose piece lying inside the border isn't taken for a neighbour. The board's grid can be a fraction of a piece off; each slot measures that offset from where its neighbours' straight edges really are, and reads their knobs at the corrected position.
    * For each piece and rotation that fits a slot's knob/hole needs, add an outline-mismatch cost to the colour error, and re-rank. Pieces placed this way are marked `byShape`.
+   * **Every** placement, however it was found, is then checked against the piece's shape (`checkPlacement`):
+     * Sides that contradict the puzzle's outer edge (a knob where the edge is, or a flat side inside the puzzle) cut the confidence to 30% and show a warning. This needs only the layout, so it's reliable.
+     * Sides that contradict an open slot's neighbours (knob vs hole, or an outline that doesn't follow theirs even allowing for a grid offset) cut it to 70%, with no warning: on real photos this depends on how well the board's grid lines up.
+     * A side outline that follows the neighbours' closely raises the confidence by 20%.
+     * On the synthetic puzzles this flags 5 of 17 wrong placements and none of about 190 right ones.
    * Benchmark (`npm run bench:shape`, synthetic puzzle with a plain sky row and varied knobs): plain pieces placed right went from 1 of 12 (colour only) to 9 of 12 (with outlines).
    * OpenCV's `matchShapes` (Hu moments) was tried for comparing side curves. It ranked about the same as the simple squared-difference used here, so OpenCV (about 10 MB) isn't used.
 2b. **Find the started puzzle** (`board.js`):

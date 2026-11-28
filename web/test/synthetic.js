@@ -36,7 +36,8 @@ export class SyntheticPuzzle {
       // Real cuts vary: knobs sit off-centre, and differ in size and depth. (Own random stream, so the other
       // tests' puzzles are unchanged.)
       const kr = rng(seed * 7919 + 13);
-      const knob = () => ({ t: kr.range(-0.12, 0.12), r: kr.range(0.13, 0.2), off: kr.range(0.09, 0.15) });
+      // The knob's circle must reach back over the edge (off < r), or it would float free of the piece.
+      const knob = () => { const k = { t: kr.range(-0.12, 0.12), r: kr.range(0.13, 0.2), off: kr.range(0.09, 0.15) }; k.off = Math.min(k.off, k.r - 0.04); return k; };
       this.knobs = {
         h: Array.from({ length: rows }, () => Array.from({ length: cols - 1 }, knob)),
         v: Array.from({ length: rows - 1 }, () => Array.from({ length: cols }, knob)),

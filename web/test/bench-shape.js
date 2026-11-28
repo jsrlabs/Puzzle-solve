@@ -13,7 +13,7 @@ for (let c = 0; c < cols; c++) for (let r = 0; r < rows; r++) if (c === 0 || r =
 const loose = []; for (let c = 1; c < cols - 1; c++) loose.push(1 * cols + c);
 const { image, truths } = P.tablePhoto(placed0, loose, { scale: 1.5 });
 const truthOf = (p) => truths.reduce((x, y) => (Math.hypot(x.center.x - p.center.x, x.center.y - p.center.y) <= Math.hypot(y.center.x - p.center.x, y.center.y - p.center.y) ? x : y));
-for (const [label, opts] of [['picture only', { useShape: false }], ['knob/hole/flat', { useShape: true, outlineWeight: 0 }], ['with outlines', { useShape: true }]]) {
+for (const [label, opts] of [['picture only', { useShape: false }], ['knob/hole/flat', { useShape: true, outlineWeight: 0 }], ['with outlines', { useShape: true, ...JSON.parse(process.env.BENCH_PARAMS ?? '{}') }]]) {
   let right = 0, steps = 0, prevOutline = null;
   for (let i = 1; i < cols - 1; i++) {
     const S = prepare(box, image, { cols, rows, exact: true }, () => {}, { ...DEFAULT_PARAMS, ...opts });

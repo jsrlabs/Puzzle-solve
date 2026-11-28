@@ -102,6 +102,9 @@ function labAt(img, x, y) {
  * @param background mat colour {l, a, b}; threshold: Lab distance above which a pixel is piece, not mat
  * @returns Map "c,r" -> need array
  */
+/** Smallest connected group of placed cells whose outlines are used for open slots. */
+const MIN_PART = 6;
+
 export function slotShapes({ photo, H, placed, grid, background, threshold }) {
   const toPhoto = (u, v) => {
     const w = H[6] * u + H[7] * v + H[8];
@@ -126,17 +129,35 @@ export function slotShapes({ photo, H, placed, grid, background, threshold }) {
     return hit / n;
   };
   const key = (c, r) => `${c},${r}`;
-  const out = new Map();
   // Side k of a cell: [top, right, bottom, left] -> neighbour offset and the edge midpoint offset.
   const SIDE = [[0, -1], [1, 0], [0, 1], [-1, 0]];
+  // Only trust neighbours in a sizeable connected part of the assembled puzzle: a lone "placed" cell or two
+  // in the middle is usually a loose piece lying where the puzzle will be, not part of it.
+  const trusted = new Set();
+  const seen = new Set();
+  for (const start of placed) {
+    if (seen.has(start)) continue;
+    const comp = [start], queue = [start];
+    seen.add(start);
+    while (queue.length) {
+      const [c, r] = queue.pop().split(',').map(Number);
+      for (const [dc, dr] of SIDE) {
+        const k = key(c + dc, r + dr);
+        if (placed.has(k) && !seen.has(k)) { seen.add(k); comp.push(k); queue.push(k); }
+      }
+    }
+    if (comp.length >= MIN_PART) for (const k of comp) trusted.add(k);
+  }
+  // First pass: trace the neighbours' outlines along each open slot's sides.
+  const slots = [];
   for (let r = 0; r < grid.rows; r++) for (let c = 0; c < grid.cols; c++) {
     if (placed.has(key(c, r))) continue;
-    const need = [null, null, null, null];
+    const need = [null, null, null, null], traced = [];
     let next = false;
     SIDE.forEach(([dc, dr], k) => {
       const nc = c + dc, nr = r + dr;
       if (nc < 0 || nr < 0 || nc >= grid.cols || nr >= grid.rows) { need[k] = FLAT; return; }
-      if (!placed.has(key(nc, nr))) return;
+      if (!trusted.has(key(nc, nr))) return;
       next = true;
       // Edge midpoint, and the normal pointing from the neighbour into this (empty) cell.
       const u0 = c + 0.5 + dc * 0.5, v0 = r + 0.5 + dr * 0.5, nu = -dc, nv = -dr;
@@ -145,30 +166,51 @@ export function slotShapes({ photo, H, placed, grid, background, threshold }) {
       // into this cell (walking out from inside the neighbour until the mat). The grid can be a fraction of a
       // piece off, so look across a wider stretch than one cell and judge relative to the outline itself.
       const height = [];
-      for (let a = -0.7; a <= 0.701; a += 0.025) {
+      for (let i = 0; i <= 56; i++) {
+        const a = -0.7 + i * 0.025;
         let h = null;
         for (let d = -0.45; d <= 1.0; d += 0.025) if (!at(d, a)) { h = d; break; }
-        height.push({ a, h });
+        height.push(h !== null && h > -0.44 ? h : null);
       }
-      const known = height.filter((p) => p.h !== null && p.h > -0.44);
+      const known = height.filter((h) => h !== null);
       if (known.length < height.length * 0.6) return; // no clear outline (e.g. loose pieces lying across it)
-      const sorted = known.map((p) => p.h).sort((x, y) => x - y);
+      const sorted = known.slice().sort((x, y) => x - y);
       const base = sorted[sorted.length >> 1]; // the straight part of the edge
-      const mid = known.filter((p) => Math.abs(p.a) <= 0.35);
-      if (mid.length === 0) return;
-      const up = Math.max(...mid.map((p) => p.h)) - base, down = base - Math.min(...mid.map((p) => p.h));
+      traced.push({ k, nu, nv, height, base });
+    });
+    if (next) slots.push({ c, r, need, traced });
+  }
+  // Where the real pieces sit relative to the grid (cell units): each traced straight edge says how far the
+  // pieces in that row or column are shifted across it. The left/right sides give the shift in u, top/bottom
+  // in v. Shifts along an edge move its knob along it, so read outlines at the shifted position.
+  const shiftOf = ({ k, base }) => (k === 3 || k === 0 ? base : -base);
+  const all = { u: [], v: [] };
+  for (const s of slots) for (const t of s.traced) all[t.k % 2 ? 'u' : 'v'].push(shiftOf(t));
+  const med = (xs) => (xs.length ? xs.slice().sort((x, y) => x - y)[xs.length >> 1] : 0);
+  const clamp = (x) => Math.max(-0.3, Math.min(0.3, x));
+  const global = { u: med(all.u), v: med(all.v) };
+  const out = new Map();
+  for (const { c, r, need, traced } of slots) {
+    const mine = { u: traced.filter((t) => t.k % 2).map(shiftOf), v: traced.filter((t) => t.k % 2 === 0).map(shiftOf) };
+    const du = clamp(mine.u.length ? mine.u.reduce((x, y) => x + y) / mine.u.length : global.u);
+    const dv = clamp(mine.v.length ? mine.v.reduce((x, y) => x + y) / mine.v.length : global.v);
+    need.offset = { du, dv };
+    for (const { k, nu, nv, height, base } of traced) {
+      const shift = du * -nv + dv * nu; // the offset's component along this side
+      const hAt = (a) => { const i = Math.round((a + shift + 0.7) / 0.025); return i >= 0 && i < height.length ? height[i] : null; };
       // The neighbour's outline over the middle of the edge, relative to its straight part: how far it
       // intrudes into this cell (+) or dips back (-), at positions PROFILE_AT along the edge (null = unknown).
       need.profiles ??= [null, null, null, null];
-      need.profiles[k] = PROFILE_AT.map((pa) => {
-        const pt = height.find((p) => Math.abs(p.a - pa) < 0.0126);
-        return pt && pt.h !== null && pt.h > -0.44 ? pt.h - base : null;
-      });
+      need.profiles[k] = PROFILE_AT.map((pa) => { const h = hAt(pa); return h === null ? null : h - base; });
+      const mid = [];
+      for (let a = -0.35; a <= 0.351; a += 0.025) { const h = hAt(a); if (h !== null) mid.push(h); }
+      if (mid.length === 0) continue;
+      const up = Math.max(...mid) - base, down = base - Math.min(...mid);
       // A knob sticks out ~0.25-0.35 of a piece; anything much more is probably a loose piece lying there.
       if (up >= 0.15 && up <= 0.45 && down < 0.1) need[k] = HOLE;
       else if (down >= 0.15 && up < 0.1) need[k] = KNOB;
-    });
-    if (next) out.set(key(c, r), need);
+    }
+    out.set(key(c, r), need);
   }
   return out;
 }
@@ -280,10 +322,11 @@ export function asIntrusion(outline) {
 }
 
 /**
- * Mean squared difference between a piece side's outline and the wanted one, allowing a small shift along the
- * side (the body square and the grid can each be a little off). Lower is better; null when too little overlaps.
+ * Mean squared difference between a piece side's outline and the wanted one, allowing a shift along the side
+ * (the body square and especially the board's grid can be a little off), each step of shift costing
+ * `shiftCost` per (piece width)². Lower is better; null when too little overlaps.
  */
-export function outlineDistance(outline, wanted, maxShift = 1) {
+export function outlineDistance(outline, wanted, maxShift = 1, shiftCost = 0) {
   let best = null;
   for (let sh = -maxShift; sh <= maxShift; sh++) {
     let sum = 0, n = 0;
@@ -293,7 +336,63 @@ export function outlineDistance(outline, wanted, maxShift = 1) {
       sum += (outline[i] - wanted[j]) ** 2;
       n++;
     }
-    if (n >= outline.length * 0.6 && (best === null || sum / n < best)) best = sum / n;
+    const step = PROFILE_AT[1] - PROFILE_AT[0];
+    const d = sum / n + shiftCost * (sh * step) ** 2;
+    if (n >= outline.length * 0.6 && (best === null || d < best)) best = d;
   }
   return best;
+}
+
+// ───────────── Checking a placement by shape ─────────────
+
+/** A side outline that is straight (no knob or hole), as a second opinion on a "flat" side reading. */
+function flatOutline(profile) {
+  if (!profile) return false;
+  const known = profile.filter((v) => v !== null);
+  return known.length >= profile.length * 0.6 && Math.max(...known.map(Math.abs)) < 0.08;
+}
+
+/**
+ * Does a piece's shape agree with a placement at cell (col, row) turned q quarter turns, on any cell (open slot
+ * next to the assembled puzzle or not)? Uses what is known:
+ *  * the puzzle's outer edge needs flat sides, and inner sides can't be flat;
+ *  * an open slot's knob/hole needs and its neighbours' outlines (from `slotShapes`).
+ * @param {{sides:(string|null)[], profiles:(number[]|null)[]}} shape the piece's sides and side outlines
+ * @param {{cols:number, rows:number}} grid
+ * @param {(string|null)[] & {profiles?:(number[]|null)[]} | undefined} need the slot's needs, if it is an open slot
+ * @param {number} fitLevel side-outline mismatch below this counts as a fit (DEFAULT_PARAMS.outlineFitLevel)
+ * `edgeConflict`: disagrees with the puzzle's outer edge (needs only the layout, so it's reliable);
+ * `slotConflict`: disagrees with what the slot's neighbours were read to need (depends on the board's grid
+ * lining up with the photographed pieces, so it's weaker evidence).
+ * @returns {{verdict:'fits'|'mismatch'|null, reasons:string[], edgeConflict:boolean, slotConflict:boolean, outlineFits:boolean, outline:number|null, sidesChecked:number}}
+ *   `verdict` null: nothing known to check against.
+ */
+export function checkPlacement(shape, col, row, q, grid, need, fitLevel, maxShift = 1, shiftCost = 0) {
+  const rot = rotateSides(shape.sides, q);
+  const reasons = [];
+  let checked = 0, outlineSides = 0, worst = 0, sum = 0, edgeFlat = 0, edgeConflict = false, slotConflict = false;
+  const SIDE = [[0, -1], [1, 0], [0, 1], [-1, 0]];
+  for (let k = 0; k < 4; k++) {
+    const nc = col + SIDE[k][0], nr = row + SIDE[k][1];
+    const edge = nc < 0 || nr < 0 || nc >= grid.cols || nr >= grid.rows;
+    const s = rot[k];
+    if (s) {
+      checked++;
+      if (edge && s === FLAT) edgeFlat++;
+      if (edge && s !== FLAT) { edgeConflict = true; reasons.push(`${SIDES[k]} side has a ${s} but the puzzle's edge is there`); }
+      else if (!edge && s === FLAT && flatOutline(shape.profiles?.[(k - q + 4) % 4])) { edgeConflict = true; reasons.push(`${SIDES[k]} side is flat but it isn't on the puzzle's edge`); }
+      else if (!edge && need?.[k] && need[k] !== s) { slotConflict = true; reasons.push(`${SIDES[k]} side needs a ${need[k]}, the piece has a ${s}`); }
+    }
+    const intr = need?.profiles?.[k], prof = shape.profiles?.[(k - q + 4) % 4];
+    if (intr && prof) {
+      const d = outlineDistance(prof, wantedOutline(intr), maxShift, shiftCost);
+      if (d !== null) { outlineSides++; sum += d; worst = Math.max(worst, d); }
+    }
+  }
+  // A side outline far off the neighbour's (several times a typical fit) is a clear miss.
+  if (outlineSides > 0 && worst > fitLevel * 3) { slotConflict = true; reasons.push(`a side's outline doesn't follow its neighbour's`); }
+  // A fit needs positive evidence: neighbours' outlines followed closely, or flat sides on the puzzle's edge.
+  const verdict = reasons.length ? 'mismatch' : (outlineSides > 0 && worst < fitLevel) || edgeFlat > 0 ? 'fits' : null;
+  const outlineFits = outlineSides > 0 && worst < fitLevel;
+  return { verdict, reasons, edgeConflict, slotConflict, outlineFits, outline: outlineSides ? sum / outlineSides : null, worst: outlineSides ? worst : null, sidesChecked: checked + outlineSides };
 }

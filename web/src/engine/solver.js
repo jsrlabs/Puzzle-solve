@@ -6,7 +6,7 @@ import { applyH } from './geometry.js';
 import { LabImage, median } from './images.js';
 import { PieceLocator } from './locator.js';
 import { nextPlacement } from './planner.js';
-import { fits, outlineDistance, pieceProfiles, pieceSides, rotateSides, slotShapes, wantedOutline } from './shape.js';
+import { checkPlacement, fits, outlineDistance, pieceProfiles, pieceSides, rotateSides, slotShapes, wantedOutline } from './shape.js';
 import { detectPictureQuad } from './quad.js';
 import { inMask, segment } from './segmenter.js';
 
@@ -19,7 +19,13 @@ export const DEFAULT_PARAMS = Object.freeze({
   shapeKeep: 6, // open slots looked at in detail per piece
   shapeSlack: 1.3, // a slot can be this much worse than the best spot anywhere and still count
   outlineWeight: 1000, // weight of side-outline mismatch against picture error when matching to open slots
+  outlineShift: 1, // side outlines may be shifted along the side by up to this many steps (0.025 piece widths)
+  outlineShiftCost: 0, // ... each costing this much per (piece width)² of shift
+  checkShift: 8, // the yes/no shape check of every placement is more forgiving: the board's grid can be off
   outlineFitLevel: 0.006, // side-outline mismatch below this counts as evidence for a fit, above as against
+  shapeMismatchFactor: 0.3, // confidence is multiplied by this when a piece's sides contradict the puzzle's edge
+  slotMismatchFactor: 0.7, // ... and by this when they contradict an open slot's neighbours (grid may be off)
+  shapeFitBonus: 1.2, // ... and by this when it follows the outlines of the placed neighbours closely
   cellPx: 16, // pixels per puzzle cell in the internal box picture
   sampleGrid: 12, // samples per side taken from each piece body
   sampleSpan: 0.8, // fraction of the body that is sampled (avoids cut edges)
@@ -246,13 +252,28 @@ export function scan(session, options = {}, progress = () => {}) {
     pieces.forEach((p, i) => {
       if (i % 4 === 0) progress(base + (span * i) / pieces.length, `Matching pieces in part ${S.scanned.length + 1} of ${S.order.length}`);
       let m = S.locator.locate(samples[i], S.color, fine && fine[i]);
-      const shape = S.slots ? { sides: pieceSides(p).sides, profiles: pieceProfiles(p).profiles } : null;
-      const bySlot = shape && m ? matchSlots(S, shape, samples[i], fine && fine[i], m) : null;
+      const shape = params.useShape ? { sides: pieceSides(p).sides, profiles: pieceProfiles(p).profiles } : null;
+      const bySlot = shape && S.slots && m ? matchSlots(S, shape, samples[i], fine && fine[i], m) : null;
       if (bySlot) m = bySlot;
       const d = describePiece(S, p, m, S.pieces.length, ox, oy);
       if (shape) { d.sides = shape.sides; d.profiles = shape.profiles; }
       d.angle = p.angle;
       if (bySlot && d.placement) d.placement.byShape = true;
+      // Check every placement against the piece's shape: flat sides belong on the puzzle's edge, and an open
+      // slot's neighbours say which knobs/holes and outlines fit.
+      if (shape && d.placement) {
+        const pl = d.placement;
+        const check = checkPlacement(shape, pl.col, pl.row, pl.q, grid, S.slots?.get(`${pl.col},${pl.row}`), params.outlineFitLevel, params.checkShift);
+        pl.shapeCheck = check.verdict;
+        if (check.reasons.length) pl.shapeReasons = check.reasons;
+        if (check.edgeConflict) pl.edgeConflict = true;
+        if (check.worst !== null) pl.outlineMismatch = check.worst;
+        if (check.edgeConflict) pl.confidence *= params.shapeMismatchFactor;
+        else if (check.slotConflict) pl.confidence *= params.slotMismatchFactor;
+        // Flat sides on the edge fit many edge cells; only neighbours' outlines followed closely earn a bonus.
+        else if (check.outlineFits) pl.confidence = Math.min(1, pl.confidence * params.shapeFitBonus);
+        pl.rawConfidence = pl.confidence;
+      }
       // How much picture detail the piece has (sharpest samples available). Plain pieces
       // (sky, water) look alike in many places, so matching can't place them reliably.
       d.texture = textureOf(fine ? fine[i] : samples[i]);
@@ -291,7 +312,7 @@ function matchSlots(S, shape, samples, fineSamples, global) {
         const intr = need.profiles?.[k];
         const prof = profiles[(k - q + 4) % 4];
         if (!intr || !prof) continue;
-        const d = outlineDistance(prof, wantedOutline(intr));
+        const d = outlineDistance(prof, wantedOutline(intr), params.outlineShift, params.outlineShiftCost);
         // Each known side counts for the fit when it matches better than a plausible-fit level, and against
         // when worse: two well-matching sides are stronger evidence than one.
         if (d !== null) sum += d - params.outlineFitLevel;
