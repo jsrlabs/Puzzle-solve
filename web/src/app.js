@@ -130,7 +130,7 @@ function drawArrow(ctx, map, from, dir, length, color) {
   const [bx, by] = map.pt({ x: from.x + dir.x * length, y: from.y + dir.y * length });
   const len = Math.max(1, Math.hypot(bx - ax, by - ay));
   const nx = (bx - ax) / len, ny = (by - ay) / len;
-  const head = Math.max(8, len * 0.35);
+  const head = Math.max(4, len * 0.175);
   ctx.beginPath();
   ctx.moveTo(ax, ay); ctx.lineTo(bx, by);
   ctx.moveTo(bx - nx * head - ny * head * 0.6, by - ny * head + nx * head * 0.6);
@@ -470,8 +470,12 @@ function shadeBoard(ctx, map, target) {
 /** A piece's detected outline (older results only have the body square). */
 const shapeOf = (p) => (p.outline?.length > 2 ? p.outline : p.corners);
 
-/** Highlights the piece to place; dims pieces already used; optionally outlines all the others. */
-function markPieces(ctx, map, piece, ring) {
+/**
+ * Highlights the piece to place; dims pieces already used; optionally outlines all the others.
+ * `overview`: the small whole-table view in the composite, which gets a ring around the piece instead of the
+ * direction arrow (that one is shown in the close-up).
+ */
+function markPieces(ctx, map, piece, overview) {
   for (const p of state.analysis.pieces) {
     if (state.usedPieces.has(p.id)) {
       // Already on the board: grey it out (the photo still shows it on the table).
@@ -487,8 +491,8 @@ function markPieces(ctx, map, piece, ring) {
   if (!piece) return;
   // Trace the piece's real outline, so it's clear exactly which piece is meant.
   drawPolygon(ctx, map, shapeOf(piece), MOVER, 2.5);
-  if (piece.up) drawArrow(ctx, map, piece.center, piece.up, piece.bodySize * 0.42, MOVER);
-  if (ring) {
+  if (piece.up && !overview) drawArrow(ctx, map, piece.center, piece.up, piece.bodySize * 0.42, MOVER);
+  if (overview) {
     const [cx, cy] = map.pt(piece.center);
     ctx.beginPath();
     ctx.arc(cx, cy, ringRadius(piece, map), 0, Math.PI * 2);
@@ -514,7 +518,7 @@ function drawBigArrow(ctx, [x0, y0], [x1, y1], startGap, endGap) {
   strokeTwice(ctx, MOVER, 5);
   // Head, aligned with the curve's end tangent.
   const tx = ex - cx, ty = ey - cy, tl = Math.hypot(tx, ty) || 1;
-  const hx = tx / tl, hy = ty / tl, head = 18;
+  const hx = tx / tl, hy = ty / tl, head = 9;
   ctx.beginPath();
   ctx.moveTo(ex - hx * head - hy * head * 0.6, ey - hy * head + hx * head * 0.6);
   ctx.lineTo(ex, ey);
