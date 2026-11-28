@@ -50,7 +50,7 @@ To get reports diagnosed, ask Claude in a session with access to this repository
 * Shoot from straight above in even light, without a flash, with the whole mat in the frame.
 * Enter the piece count printed on the box. If the app gets the layout wrong, enter the exact columns and rows.
 * Each suggestion shows its confidence, as a word and a number from 0 to 1.
-  * Below 0.2 a match is only a guess, so the app first looks at the rest of your photo for a better piece. If none exists, it offers the guess, labelled as one.
+  * Below 0.2 a match is only a guess. While parts of the photo are still being scanned, the app keeps looking instead of showing one. Once the whole photo has been scanned and no confident piece exists, it shows the best guess with an amber "Best guess" badge.
   * Plain pieces (sky, water) are flagged and ranked below pieces with detail, because many spots look alike.
 
 ## Web app (`web/`)

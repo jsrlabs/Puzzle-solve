@@ -705,14 +705,18 @@ function renderResult() {
     $('scanBar').hidden = !scanning;
   }
 
-  const step = currentStep();
+  let step = currentStep();
+  // A guess (confidence under 0.2) is only shown once the whole photo has been looked at: while parts are
+  // still being scanned, a confident piece may yet turn up.
+  if (step && !step.confident && scanning) step = null;
   $('suggestion').hidden = !step;
   $('noSuggestion').hidden = !!step;
   $('betterPiece').hidden = !step?.better;
+  $('guessBadge').hidden = !step || step.confident;
 
   if (!step) {
     if (scanning) {
-      $('noSuggestionText').textContent = 'Still looking at the rest of your photo for a piece that fits…';
+      $('noSuggestionText').textContent = 'Still looking at the rest of your photo for a piece the app is sure about…';
       drawComposite($('compositeEmpty'), null);
       return;
     }
@@ -738,11 +742,7 @@ function renderResult() {
   $('whereText').textContent = `Row ${pl.row + 1}, column ${pl.col + 1} of ${g.rows} × ${g.cols}.${isEdge(g, pl.col, pl.row) && step.kind !== 'corner' ? ' It is an edge piece.' : ''}`;
   const notes = [];
   if (p.plain) notes.push('This is a plain piece (like sky or water): many spots look alike, so check it fits before pressing it in.');
-  if (!step.confident) {
-    notes.push(scanning
-      ? "It's only the app's best guess so far; it's still looking at the rest of your photo, so a better piece may turn up."
-      : "It's only the app's best guess (no loose piece in your photo was a confident match), so check it fits before pressing it in.");
-  }
+  if (!step.confident) notes.push('No loose piece in your photo was a confident match, so this is the best of the guesses.');
   $('confText').textContent = `Confidence: ${confidenceWord(step.score)} (${step.score.toFixed(2)} on a scale from 0 to 1).${notes.length ? ' ' + notes.join(' ') : ''}`;
 
   drawComposite($('composite'), step);
