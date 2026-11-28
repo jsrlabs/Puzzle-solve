@@ -114,6 +114,7 @@ box straightening or board detection).
    * Compare those samples against every position in the box picture, in all four 90° orientations.
    * A rotation-independent mean-color prefilter keeps this fast.
    * Run two passes. The second pass uses a color correction fitted on the first pass's confident matches, which compensates for lighting differences.
+   * The second look also compares texture (`texture.js`): a histogram of which way the piece's detail runs and how strong it is, against the box picture at each shortlisted spot. A spot of the right colour but the wrong pattern (dots vs. siding, issue #3) scores worse. On the border pieces of the hometown photo: exact 50 → 53 of 104, within one cell 66 → 69.
    * Confidence is how much better the best location is than the runner-up.
 2a. **Use the piece's shape** (`shape.js`, on by default; `useShape` in `DEFAULT_PARAMS`). This mostly helps plain pieces (sky, water), whose colours fit many spots:
    * Trace each loose piece's outline, find its four corners from the turning angle, and read each side's profile (knob, hole or flat, and the exact curve) against the corner-to-corner line.

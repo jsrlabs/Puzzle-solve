@@ -12,6 +12,7 @@ import { warpQuad, applyH, homography } from '../src/engine/geometry.js';
 import { analyze, DEFAULT_PARAMS } from '../src/engine/solver.js';
 import { backgroundColor } from '../src/engine/segmenter.js';
 import { PieceLocator } from '../src/engine/locator.js';
+import { pieceTexture } from '../src/engine/texture.js';
 let cv = null;
 if (process.env.WITH_CV) {
   cv = createRequire(import.meta.url)('@techstark/opencv-js');
@@ -51,14 +52,14 @@ const report = (name, res, ms) => {
 const score = (c, r, pc, pr) => [pc === c && pr === r, Math.abs(pc - c) <= 1 && Math.abs(pr - r) <= 1];
 
 // ---- Current matcher (color sample grid), at two resolutions ----
-for (const [cellPx, g, fineCell, fineG] of [[16, 12, 0, 0], [16, 12, 48, 20], [16, 12, 48, 24]]) {
+for (const [cellPx, g, fineCell, fineG] of process.env.TEX ? [[16, 12, 48, 20]] : [[16, 12, 0, 0], [16, 12, 48, 20], [16, 12, 48, 24]]) {
   const t0 = performance.now();
   const W = grid.cols * cellPx, H = grid.rows * cellPx;
   const kx = box.width / W, ky = box.height / H;
   const A = { sx: boxCells.cw / (cellPx * kx), sy: boxCells.ch / (cellPx * ky), tx: boxCells.x0 / kx, ty: boxCells.y0 / ky };
   const boxLab = LabImage.from(box.downscaleToMax(Math.max(W, H) * 2)).resize(W, H).boxBlur(1);
   const lab = photoLab.boxBlur(Math.round(1.5 * pitch / cellPx));
-  const params = { ...DEFAULT_PARAMS, cellPx, sampleGrid: g, fineCandidates: 25 };
+  const params = { ...DEFAULT_PARAMS, cellPx, sampleGrid: g, fineCandidates: 25, ...(process.env.TEX ? { textureWeight: +process.env.TEX } : {}) };
   const loc = new PieceLocator(boxLab, params);
   let fineAll = null;
   if (fineCell) {
@@ -72,7 +73,12 @@ for (const [cellPx, g, fineCell, fineG] of [[16, 12, 0, 0], [16, 12, 48, 20], [1
         if (isMat(q.x, q.y)) continue;
         u.push(su); v.push(sv); l.push(flab.l.sample(q.x, q.y)); aa.push(flab.a.sample(q.x, q.y)); b.push(flab.b.sample(q.x, q.y));
       }
-      const F = Float32Array; return { u: F.from(u), v: F.from(v), l: F.from(l), a: F.from(aa), b: F.from(b) };
+      const F = Float32Array;
+      // The piece's pattern for the texture check: its body square in the photo (axes from the board's grid).
+      const ctr = applyH(board.H, c + 0.5, r + 0.5), ax = applyH(board.H, c + 1.5, r + 0.5);
+      const piece = { cx: ctr.x, cy: ctr.y, angle: Math.atan2(ax.y - ctr.y, ax.x - ctr.x) };
+      const tex = pieceTexture(piece, flab, pitch, 0.8, (x, y) => !isMat(x, y));
+      return { u: F.from(u), v: F.from(v), l: F.from(l), a: F.from(aa), b: F.from(b), tex };
     });
   }
   const all = cells.map(([c, r]) => {

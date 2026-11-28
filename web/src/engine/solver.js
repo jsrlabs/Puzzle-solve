@@ -6,6 +6,7 @@ import { applyH, warpQuad } from './geometry.js';
 import { LabImage, median } from './images.js';
 import { PieceLocator } from './locator.js';
 import { nextPlacement } from './planner.js';
+import { pieceTexture } from './texture.js';
 import { checkPlacement, fits, outlineDistance, pieceProfiles, pieceSides, rotateSides, slotShapes, wantedOutline } from './shape.js';
 import { detectPictureQuad } from './quad.js';
 import { inMask, segment } from './segmenter.js';
@@ -45,6 +46,7 @@ export const DEFAULT_PARAMS = Object.freeze({
   fineCellPx: 48,
   fineSampleGrid: 20,
   fineCandidates: 25,
+  textureWeight: 0.5, // second look: colour error x (1 + this x texture distance); 0 turns the texture check off
 });
 
 export const DIRECTIONS = {
@@ -274,6 +276,14 @@ export function scan(session, options = {}, progress = () => {}) {
     if (params.fineCellPx) {
       const sharp = lab.boxBlur(Math.max(1, Math.round((1.5 * body) / params.fineCellPx)));
       fine = pieces.map((p) => samplePiece(p, sharp, body, { ...params, sampleGrid: params.fineSampleGrid }));
+      // The piece's pattern, for the texture comparison in the second look (locator.js, texture.js).
+      if (params.textureWeight) {
+        const er = Math.max(2, body * 0.04);
+        pieces.forEach((p, i) => {
+          const inside = (x, y) => inMask(p, x, y) && inMask(p, x + er, y) && inMask(p, x - er, y) && inMask(p, x, y + er) && inMask(p, x, y - er);
+          fine[i].tex = pieceTexture(p, sharp, body, params.sampleSpan, inside);
+        });
+      }
     }
     // Without an assembled puzzle to calibrate on, estimate the color correction from the first section.
     if (!S.color) {

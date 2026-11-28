@@ -8,6 +8,8 @@
 import { IntegralImage } from './images.js';
 
 /** Rotate (u, v) by q quarter turns (image coordinates, y down). */
+import { boxTexture, textureDistance } from './texture.js';
+
 export function rot(q, u, v) {
   switch (q & 3) {
     case 0: return [u, v];
@@ -146,7 +148,7 @@ export class PieceLocator {
     // 4. With the high-detail second look, the coarse search only nominates candidates; a sharper comparison
     //    with finer samples decides. Otherwise refine the few best candidates at the coarse level.
     const refined = useFine
-      ? picked.map((c) => this.fineCheck({ x: c[0], y: c[1], q: 0, error: c[2] }, fineSamples, color)).sort((p, q) => p.error - q.error)
+      ? picked.map((c) => this.withTexture(this.fineCheck({ x: c[0], y: c[1], q: 0, error: c[2] }, fineSamples, color), fineSamples, color)).sort((p, q) => p.error - q.error)
       : picked.map((c) => this.refine(c[0], c[1], samples, cl, ca, cb)).sort((p, q) => p.error - q.error);
     const best = refined[0];
     const second = refined.length > 1 ? refined[1].error : best.error * 2 + 1;
@@ -175,6 +177,24 @@ export class PieceLocator {
       }
     }
     return best;
+  }
+
+  /**
+   * Texture factor for a candidate (coarse coordinates, rotation q): 1 + textureWeight x texture distance, so a
+   * spot of the right colour but the wrong pattern scores worse. 1 when there's no texture to compare.
+   */
+  textureFactor(x, y, q, fineSamples, color) {
+    const w = this.params.textureWeight ?? 0, tex = fineSamples?.tex;
+    if (!w || !tex || !this.fine) return 1;
+    const { box, cell, ratio } = this.fine;
+    const bt = boxTexture(box.l, x * ratio, y * ratio, q, cell, tex, rot);
+    return 1 + w * textureDistance(tex, bt, color.gainL);
+  }
+
+  /** A fine-checked candidate with its error scaled by the texture factor (the raw error kept as colorError). */
+  withTexture(c, fineSamples, color) {
+    const f = this.textureFactor(c.x, c.y, c.q, fineSamples, color);
+    return f === 1 ? c : { ...c, colorError: c.error, error: c.error * f };
   }
 
   /** Enables the high-detail second look: `box` is the box picture at `cell` pixels per puzzle cell. */
@@ -269,7 +289,11 @@ export class PieceLocator {
     // for plain pieces the picture alone can't tell the spots apart.
     const cost = (s) => Math.min(...s.err.map((e, q) => e + (s.extra ? s.extra[q] : 0)));
     coarse.sort((a, b) => cost(a) - cost(b));
-    return coarse.slice(0, keep).map((s) => ({ ...s, err: score(box, cell, fineSamples, s.x * ratio, s.y * ratio, 2, cell * 0.05) }));
+    return coarse.slice(0, keep).map((s) => ({
+      ...s,
+      err: score(box, cell, fineSamples, s.x * ratio, s.y * ratio, 2, cell * 0.05)
+        .map((e, q) => e * this.textureFactor(s.x, s.y, q, fineSamples, color)),
+    }));
   }
 
   /** Box colors under a match, for fitting the color model. */
