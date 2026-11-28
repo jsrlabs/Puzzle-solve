@@ -15,7 +15,7 @@ const $ = (id) => document.getElementById(id);
 const state = {
   box: null, // canvas holding the box photo
   quad: null, // corners [tl, tr, br, bl] of the puzzle picture in the box photo
-  straightBox: null, // cached perspective-corrected picture
+  straightPreview: null, // cached straightened picture at preview size
   editingCrop: false,
   pieces: null, // canvas holding the pieces photo
   analysis: null,
@@ -151,21 +151,50 @@ function rgbaToCanvas(img) {
   return c;
 }
 
-/** Finds the puzzle picture in the box photo and straightens it. */
+/** A copy of `canvas` no larger than maxDim (the browser does the shrinking, which is fast). */
+function shrinkCanvas(canvas, maxDim) {
+  const s = Math.min(1, maxDim / Math.max(canvas.width, canvas.height));
+  if (s >= 1) return canvas;
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(canvas.width * s));
+  c.height = Math.max(1, Math.round(canvas.height * s));
+  const ctx = c.getContext('2d');
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(canvas, 0, 0, c.width, c.height);
+  return c;
+}
+
+/** Lets the browser paint (e.g. a status message) before a long piece of work. */
+const nextPaint = () => new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
+
+/** Shows a status line under a photo card, and lets it appear before the work starts. */
+async function showLoading(id, text) {
+  $(id).textContent = text;
+  $(id).hidden = false;
+  await nextPaint();
+}
+
+/** Finds the puzzle picture in the box photo (using the full photo: a shrunk copy gives slightly different edges). */
 function autoDetectBox() {
   const found = detectPictureQuad(toRgba(state.box));
   state.quad = found ? found.quad : fullQuad(state.box);
-  state.straightBox = null;
+  state.straightPreview = null;
   $('cropHint').textContent = found
     ? 'Picture found and straightened automatically. If the corners are off, tap "Adjust corners".'
     : "Couldn't find the picture's edges. Tap \"Adjust corners\" and drag the four corners onto the picture's corners.";
   $('cropHint').hidden = false;
 }
 
-/** The box picture, perspective-corrected to an upright rectangle (cached until the corners change). */
-function straightBox() {
-  if (!state.straightBox) state.straightBox = rgbaToCanvas(warpQuad(toRgba(state.box), state.quad, MAX_IMAGE_DIM));
-  return state.straightBox;
+/**
+ * The box picture straightened, at preview size (cached until the corners change). The full-resolution
+ * version is made by the background worker when the photos are analysed.
+ */
+function straightPreview() {
+  if (!state.straightPreview) {
+    const small = shrinkCanvas(state.box, 1600), k = small.width / state.box.width;
+    state.straightPreview = rgbaToCanvas(warpQuad(toRgba(small), state.quad.map((p) => ({ x: p.x * k, y: p.y * k })), 1600));
+  }
+  return state.straightPreview;
 }
 
 function renderBoxPreview() {
@@ -178,7 +207,7 @@ function renderBoxPreview() {
   $('cropToggle').textContent = state.editingCrop ? 'Done' : 'Adjust corners';
   canvas.classList.toggle('editing', state.editingCrop);
   if (!state.editingCrop) {
-    drawFitted(canvas, straightBox(), null, 260);
+    drawFitted(canvas, straightPreview(), null, 260);
     return;
   }
   cropMap = drawFitted(canvas, box, null, 480, (ctx, map) => {
@@ -255,7 +284,7 @@ function setupCropEditor() {
       c.y = Math.min(H, Math.max(0, c.y + dy));
     }
     state.quad = q;
-    state.straightBox = null;
+    state.straightPreview = null;
     renderBoxPreview();
     updateGridInfo();
   });
@@ -313,9 +342,9 @@ function showProgress(fraction, message) {
 function runAnalysis() {
   const grid = resolveGrid();
   if (!grid || !state.box || !state.pieces) return;
-  const cropped = straightBox();
   state.layoutAsked = grid;
-  const box = pixelsOf(cropped), pieces = pixelsOf(state.pieces);
+  // The worker straightens the box picture at full resolution itself (off the main thread).
+  const box = pixelsOf(state.box), pieces = pixelsOf(state.pieces), quad = state.quad;
   worker?.terminate();
   worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
   const id = ++jobId;
@@ -340,7 +369,7 @@ function runAnalysis() {
       if (!state.boardGrid || state.boardGrid.cols !== g.cols || state.boardGrid.rows !== g.rows) state.placed.clear();
       state.boardGrid = g;
       // The engine may re-draw the box picture so it lines up exactly with the puzzle on the table.
-      state.analyzedBox = msg.result.boxImage ? rgbaToCanvas(msg.result.boxImage) : cropped;
+      state.analyzedBox = rgbaToCanvas(msg.result.boxImage);
       state.usedPieces.clear();
       state.skipped.clear();
       state.pinnedId = null;
@@ -357,7 +386,7 @@ function runAnalysis() {
     showError(`Analysis failed: ${e.message || 'the background worker crashed (the photos may be too large).'}`);
   };
   // The worker answers after the first part of the photo, then keeps looking at the rest in the background.
-  worker.postMessage({ type: 'start', id, box, pieces, grid }, [box.data.buffer, pieces.data.buffer]);
+  worker.postMessage({ type: 'start', id, box, quad, pieces, grid }, [box.data.buffer, pieces.data.buffer]);
 }
 
 // ───────────────────────── Result screen ─────────────────────────
@@ -844,9 +873,12 @@ function init() {
       input.value = '';
       if (!file) return;
       try {
+        const isBox = input.dataset.slot === 'box';
+        await showLoading(isBox ? 'boxStatus' : 'piecesStatus', 'Loading the photo…');
         const canvas = await loadImage(file);
-        if (input.dataset.slot === 'box') {
+        if (isBox) {
           state.box = canvas;
+          await showLoading('boxStatus', 'Finding the picture on the box…');
           autoDetectBox();
           state.placed.clear(); // a new box means a new puzzle
           state.analysis = null;
@@ -857,6 +889,8 @@ function init() {
         render();
       } catch (err) {
         showError(`Could not open that picture: ${err.message || err}`);
+      } finally {
+        $('boxStatus').hidden = $('piecesStatus').hidden = true;
       }
     });
   }
@@ -864,7 +898,7 @@ function init() {
   $('cropAuto').addEventListener('click', () => { autoDetectBox(); renderBoxPreview(); updateGridInfo(); });
   $('cropFull').addEventListener('click', () => {
     state.quad = fullQuad(state.box);
-    state.straightBox = null;
+    state.straightPreview = null;
     renderBoxPreview();
     updateGridInfo();
   });

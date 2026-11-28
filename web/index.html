@@ -25,6 +25,7 @@
         <h2>1. The box picture</h2>
         <p class="hint">Photograph the picture on the box. It doesn't need to be straight: the app finds the picture and
           straightens it.</p>
+        <p id="boxStatus" class="status" hidden></p>
         <canvas id="boxPreview" class="preview" hidden></canvas>
         <p id="cropHint" class="hint" hidden></p>
         <div class="row">
@@ -41,6 +42,7 @@
         <p class="hint">Spread pieces picture-side up on a plain mat or cloth that contrasts with them, not touching each
           other. Photograph from straight above in good light. Include the puzzle you've started (e.g. the border) in
           the same photo and the app recognises the pieces already in place.</p>
+        <p id="piecesStatus" class="status" hidden></p>
         <canvas id="piecesPreview" class="preview" hidden></canvas>
         <div class="row">
           <label class="btn primary">Take photo<input type="file" accept="image/*" capture="environment" data-slot="pieces" hidden></label>
