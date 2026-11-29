@@ -5,7 +5,7 @@
 // at candidate positions, in all four 90-degree orientations. A cheap rotation-independent mean-color
 // prefilter discards most positions first.
 
-import { IntegralImage } from './images.js';
+import { IntegralImage, labSampler } from './images.js';
 
 /** Rotate (u, v) by q quarter turns (image coordinates, y down). */
 import { boxTexture, textureDistance } from './texture.js';
@@ -159,7 +159,7 @@ export class PieceLocator {
   /** Local search (+/-2 px, all orientations) with exact (bilinear) sample offsets. */
   refine(x0, y0, samples, cl, ca, cb) {
     const n = samples.u.length, cell = this.cell, wl = this.params.lightnessWeight;
-    const { l, a, b } = this.box;
+    const sample = labSampler(this.box), v = new Float64Array(3);
     let best = { x: x0, y: y0, q: 0, error: Infinity };
     for (let q = 0; q < 4; q++) {
       const ox = new Float32Array(n), oy = new Float32Array(n);
@@ -168,8 +168,8 @@ export class PieceLocator {
         const x = x0 + dx, y = y0 + dy;
         let e = 0;
         for (let i = 0; i < n; i++) {
-          const px = x + ox[i], py = y + oy[i];
-          const dl = (l.sample(px, py) - cl[i]) * wl, da = a.sample(px, py) - ca[i], db = b.sample(px, py) - cb[i];
+          sample(x + ox[i], y + oy[i], v);
+          const dl = (v[0] - cl[i]) * wl, da = v[1] - ca[i], db = v[2] - cb[i];
           e += dl * dl + da * da + db * db;
         }
         e /= n;
@@ -222,12 +222,13 @@ export class PieceLocator {
       for (let i = 0; i < n; i++) [ox[i], oy[i]] = rot(q, samples.u[i] * cell, samples.v[i] * cell);
       return [ox, oy];
     });
+    const sample = labSampler(box), v = new Float64Array(3);
     const err = (q, x, y, limit) => {
       const [ox, oy] = offsets[q];
       let e = 0;
       for (let i = 0; i < n; i++) {
-        const px = x + ox[i], py = y + oy[i];
-        const dl = box.l.sample(px, py) * wl - cl[i], da = box.a.sample(px, py) - ca[i], db = box.b.sample(px, py) - cb[i];
+        sample(x + ox[i], y + oy[i], v);
+        const dl = v[0] * wl - cl[i], da = v[1] - ca[i], db = v[2] - cb[i];
         e += dl * dl + da * da + db * db;
         if (e >= limit) return Infinity;
       }
@@ -257,7 +258,7 @@ export class PieceLocator {
   errorsAt(spots, samples, color, fineSamples, keep = 6) {
     const wl = this.params.lightnessWeight;
     const score = (box, cell, sm, x0, y0, steps, stepPx) => {
-      const n = sm.u.length;
+      const n = sm.u.length, sample = labSampler(box), v = new Float64Array(3);
       const cl = new Float32Array(n), ca = new Float32Array(n), cb = new Float32Array(n);
       for (let i = 0; i < n; i++) {
         cl[i] = (color.gainL * sm.l[i] + color.offL) * wl;
@@ -272,8 +273,8 @@ export class PieceLocator {
           const x = x0 + dx * stepPx, y = y0 + dy * stepPx;
           let e = 0;
           for (let i = 0; i < n; i++) {
-            const px = x + ox[i], py = y + oy[i];
-            const dl = box.l.sample(px, py) * wl - cl[i], da = box.a.sample(px, py) - ca[i], db = box.b.sample(px, py) - cb[i];
+            sample(x + ox[i], y + oy[i], v);
+            const dl = v[0] * wl - cl[i], da = v[1] - ca[i], db = v[2] - cb[i];
             e += dl * dl + da * da + db * db;
           }
           if (e / n < err[q]) err[q] = e / n;

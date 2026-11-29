@@ -8,7 +8,7 @@
 //    Cells that match are "placed". Loose pieces lying inside the frame don't match, so they aren't.
 
 import { applyH, homography, invertH, quadSize } from './geometry.js';
-import { median } from './images.js';
+import { labSampler, median } from './images.js';
 import { detectPictureQuad } from './quad.js';
 
 const S = 6; // samples per side inside each cell
@@ -68,22 +68,44 @@ export function toBox(A, x, y) { return { x: A.sx * x + A.tx, y: A.sy * y + A.ty
 export function fromBox(A, x, y) { return { x: (x - A.tx) / A.sx, y: (y - A.ty) / A.sy }; }
 
 /** Mean correlation of the best-matching `frac` of cells, with the box sampled through affine A. */
-function alignmentScore(cells, boxLab, A, frac) {
-  const scores = new Float32Array(cells.length);
-  const n = S * S;
-  const bl = new Float32Array(n), ba = new Float32Array(n), bb = new Float32Array(n);
-  cells.forEach((c, k) => {
-    for (let i = 0; i < n; i++) {
-      const q = toBox(A, c.pts[i].x, c.pts[i].y);
-      bl[i] = boxLab.l.sample(q.x, q.y); ba[i] = boxLab.a.sample(q.x, q.y); bb[i] = boxLab.b.sample(q.x, q.y);
-    }
-    scores[k] = 0.5 * ncc(c.pl, bl) + 0.25 * ncc(c.pa, ba) + 0.25 * ncc(c.pb, bb);
-  });
+function alignmentScore(cells, boxLab, A, frac, boxVals = null) {
+  const scores = cellScores(cells, boxLab, A, boxVals);
   scores.sort();
   const m = Math.max(4, Math.round(cells.length * frac));
   let sum = 0;
   for (let i = scores.length - m; i < scores.length; i++) sum += scores[i];
   return sum / m;
+}
+
+/** Each cell's correlation with the box picture sampled through affine A. */
+function cellScores(cells, boxLab, A, boxVals = null) {
+  const scores = new Float32Array(cells.length);
+  if (boxVals) {
+    cells.forEach((c, k) => { const b = boxVals[k]; scores[k] = 0.5 * ncc(c.pl, b.l) + 0.25 * ncc(c.pa, b.a) + 0.25 * ncc(c.pb, b.b); });
+    return scores;
+  }
+  const n = S * S;
+  const bl = new Float32Array(n), ba = new Float32Array(n), bb = new Float32Array(n);
+  const sample = labSampler(boxLab), v = new Float64Array(3);
+  cells.forEach((c, k) => {
+    for (let i = 0; i < n; i++) {
+      const p = c.pts[i];
+      sample(A.sx * p.x + A.tx, A.sy * p.y + A.ty, v);
+      bl[i] = v[0]; ba[i] = v[1]; bb[i] = v[2];
+    }
+    scores[k] = 0.5 * ncc(c.pl, bl) + 0.25 * ncc(c.pa, ba) + 0.25 * ncc(c.pb, bb);
+  });
+  return scores;
+}
+
+/** The box picture's colours at every cell's sample points through affine A (for repeated scoring). */
+function boxValues(samples, boxLab, A) {
+  const sample = labSampler(boxLab), v = new Float64Array(3);
+  return samples.map((pts) => {
+    const n = pts.length, l = new Float32Array(n), a = new Float32Array(n), b = new Float32Array(n);
+    for (let i = 0; i < n; i++) { sample(A.sx * pts[i].x + A.tx, A.sy * pts[i].y + A.ty, v); l[i] = v[0]; a[i] = v[1]; b[i] = v[2]; }
+    return { l, a, b };
+  });
 }
 
 /** Finds the scale/shift of the box picture that best lines it up with the assembled part. */
@@ -119,12 +141,14 @@ function registerAffine(cells, boxLab, W, H) {
 
 /** Photo colors at every cell's sample points, for puzzle->photo homography H. */
 function photoCells(samples, H, photoLab) {
+  const sample = labSampler(photoLab), v = new Float64Array(3);
   return samples.map((pts) => {
     const n = pts.length, pl = new Float32Array(n), pa = new Float32Array(n), pb = new Float32Array(n);
-    pts.forEach((s, i) => {
-      const q = applyH(H, s.x, s.y);
-      pl[i] = photoLab.l.sample(q.x, q.y); pa[i] = photoLab.a.sample(q.x, q.y); pb[i] = photoLab.b.sample(q.x, q.y);
-    });
+    for (let i = 0; i < n; i++) {
+      const s = pts[i], w = H[6] * s.x + H[7] * s.y + H[8];
+      sample((H[0] * s.x + H[1] * s.y + H[2]) / w, (H[3] * s.x + H[4] * s.y + H[5]) / w, v);
+      pl[i] = v[0]; pa[i] = v[1]; pb[i] = v[2];
+    }
     return { pts, pl, pa, pb };
   });
 }
@@ -132,9 +156,10 @@ function photoCells(samples, H, photoLab) {
 /** Moves the four photo corners a little at a time while that improves the alignment. */
 function refineCorners(target, corners, samples, photoLab, boxLab, A, cellPx) {
   let quad = target.map((p) => ({ ...p }));
+  const boxVals = boxValues(samples, boxLab, A); // only the photo side changes as the corners move
   const score = (q) => {
     const H = homography(corners, q);
-    return H ? alignmentScore(photoCells(samples, H, photoLab), boxLab, A, 0.06) : -1;
+    return H ? alignmentScore(photoCells(samples, H, photoLab), boxLab, A, 0.06, boxVals) : -1;
   };
   let best = score(quad);
   let step = cellPx * 0.8;

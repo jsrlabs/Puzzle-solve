@@ -13,6 +13,7 @@ import { inMask, segment } from './segmenter.js';
 
 export const DEFAULT_PARAMS = Object.freeze({
   overviewMaxDim: 2400, // reduced copy of the photo used to find the board and plan the sections
+  reuseBoardOutline: true, // the final board alignment starts from the outline the layout measurement picked
   sectionPx: 1600, // the full-resolution photo is scanned in sections about this size
   stopScore: 0.25, // stop scanning sections once a piece to place next scores this well
   plainTexture: 9, // pieces with less colour variation than this count as plain (sky, water...)
@@ -146,11 +147,13 @@ export function prepare(box, photo, layout, progress = () => {}, params = DEFAUL
     photo: ov, photoLab: boardPhoto, boxLab: lab.boxBlur(1), grid: g, cell, quads: qs, background, refine,
   });
   let boxLab = boxLabFor(grid);
-  const quads = found ? found.candidates.map((c) => c.quad) : [];
+  let quads = found ? found.candidates.map((c) => c.quad) : [];
   if (found && !layout.exact) {
     // The board's size in piece widths tells the real layout (e.g. 38 x 27 rather than 37 x 27 for "1000").
     // Measured on the outline found from edges, before corner fine-tuning (which adapts to the layout it is given).
     const firstBoard = boardFor(grid, quads, boxLab, false);
+    // The final alignment below only needs to look at the outline this one picked (its rotation is re-checked).
+    if (firstBoard && params.reuseBoardOutline) quads = [firstBoard.edgeQuad];
     const g = gridFromBoard(firstBoard ? firstBoard.edgeQuad : found.quad, bodyOv, layout.pieceCount || grid.cols * grid.rows);
     const boxAspect = box.width / box.height;
     if (g && (g.cols !== grid.cols || g.rows !== grid.rows) && Math.abs(Math.log(g.cols / g.rows / boxAspect)) < 0.12) {
@@ -323,9 +326,15 @@ export function scan(session, options = {}, progress = () => {}) {
  * @returns {{tile:number, pieces:object[], puzzlePos:object[], clumps:number, cutOff:number}} for mergeTile()
  */
 export function scanTile(S, tile, tileSeg, progress = () => {}) {
-  const { params, grid, cell } = S;
+  const sampled = sampleTile(S, tile, tileSeg);
+  ensureColorModel(S, sampled);
+  return { tile: tile.index, clumps: sampled.clumps, cutOff: sampled.cutOff, ...matchPieces(S, sampled, 0, sampled.pieces.length, progress) };
+}
+
+/** Samples the loose pieces of one section (colours for matching; the pieces' outlines for their shape). */
+export function sampleTile(S, tile, tileSeg) {
+  const { params, cell } = S;
   const { lab, seg } = tileSeg;
-  const out = { tile: tile.index, pieces: [], puzzlePos: [], clumps: seg.clumps, cutOff: seg.cutOff };
   const ox = tile.rect.x, oy = tile.rect.y;
   // Pieces of this section: center in its core, not part of the assembled puzzle.
   const pieces = seg.pieces.filter((p) => {
@@ -357,14 +366,30 @@ export function scanTile(S, tile, tileSeg, progress = () => {}) {
       });
     }
   }
-  // Without an assembled puzzle to calibrate on, estimate the color correction from the first section.
-  if (!S.color) {
-    S.color = initialColorModel(samples, S.boxLab);
-    const trial = samples.map((s) => S.locator.locate(s, S.color));
-    S.color = fitColorModel(samples, trial, S.locator) ?? S.color;
-  }
-  pieces.forEach((p, i) => {
-    if (i % 4 === 0) progress(i / pieces.length);
+  return { tile: tile.index, ox, oy, pieces, samples, fine, clumps: seg.clumps, cutOff: seg.cutOff };
+}
+
+/** Without an assembled puzzle to calibrate on, estimates the colour correction from a sampled section. */
+export function ensureColorModel(S, sampled) {
+  if (S.color) return;
+  const { samples } = sampled;
+  S.color = initialColorModel(samples, S.boxLab);
+  const trial = samples.map((sm) => S.locator.locate(sm, S.color));
+  S.color = fitColorModel(samples, trial, S.locator) ?? S.color;
+}
+
+/**
+ * Matches pieces [from, to) of a sampled section (sampleTile) against the box picture and the open slots.
+ * Reads the session only, so helpers can share out the pieces of one section (pool.js).
+ * @returns {{pieces:object[], puzzlePos:object[]}}
+ */
+export function matchPieces(S, sampled, from = 0, to = sampled.pieces.length, progress = () => {}) {
+  const { params, grid } = S;
+  const { ox, oy, samples, fine } = sampled;
+  const out = { pieces: [], puzzlePos: [] };
+  sampled.pieces.slice(from, to).forEach((p, j) => {
+    const i = from + j;
+    if (j % 4 === 0) progress(j / (to - from));
     let m = S.locator.locate(samples[i], S.color, fine && fine[i]);
     const shape = params.useShape ? { sides: pieceSides(p).sides, profiles: pieceProfiles(p).profiles } : null;
     // Two or more sides that can't be read usually mean the outline isn't one whole piece (two pieces touching,

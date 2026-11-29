@@ -27,6 +27,7 @@ const a = analyze(straight, photo, { cols: 37, rows: 27, pieceCount: 1000 }, () 
   ...DEFAULT_PARAMS,
   ...(process.env.OVERVIEW ? { overviewMaxDim: +process.env.OVERVIEW } : {}),
   ...(process.env.REFINE ? { refineAlignment: process.env.REFINE === '1' } : {}),
+  ...JSON.parse(process.env.EXTRA ?? '{}'),
 });
 const { board, boxCells, grid } = a;
 // The box picture whose cells line up with the puzzle (re-drawn when the alignment is polished).

@@ -131,6 +131,28 @@ export class Plane {
   }
 }
 
+/**
+ * Bilinear sampler for all three channels of a LabImage at once: same results as l/a/b.sample(x, y), but the
+ * position and weights are worked out once. Returns sample(x, y, out, o) writing out[o], out[o + 1], out[o + 2].
+ */
+export function labSampler(lab) {
+  const w = lab.l.width, h = lab.l.height, L = lab.l.data, A = lab.a.data, B = lab.b.data;
+  return (x, y, out, o = 0) => {
+    const fx = x < 0 ? 0 : x > w - 1 ? w - 1 : x;
+    const fy = y < 0 ? 0 : y > h - 1 ? h - 1 : y;
+    const x0 = fx | 0, y0 = fy | 0;
+    const x1 = x0 + 1 < w ? x0 + 1 : x0, y1 = y0 + 1 < h ? y0 + 1 : y0;
+    const tx = fx - x0, ty = fy - y0;
+    const i00 = y0 * w + x0, i01 = y0 * w + x1, i10 = y1 * w + x0, i11 = y1 * w + x1;
+    let a = L[i00], b = L[i01], c = L[i10], e = L[i11], top = a + (b - a) * tx, bot = c + (e - c) * tx;
+    out[o] = top + (bot - top) * ty;
+    a = A[i00]; b = A[i01]; c = A[i10]; e = A[i11]; top = a + (b - a) * tx; bot = c + (e - c) * tx;
+    out[o + 1] = top + (bot - top) * ty;
+    a = B[i00]; b = B[i01]; c = B[i10]; e = B[i11]; top = a + (b - a) * tx; bot = c + (e - c) * tx;
+    out[o + 2] = top + (bot - top) * ty;
+  };
+}
+
 /** Summed-area table for O(1) window sums. */
 export class IntegralImage {
   constructor(plane, squared = false) {

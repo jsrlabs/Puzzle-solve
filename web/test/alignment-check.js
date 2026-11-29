@@ -19,7 +19,7 @@ export function alignmentError(dim, overviewMaxDim, extraParams = {}) {
   const toStraight = homography(quad, [{ x: 0, y: 0 }, { x: box.width, y: 0 }, { x: box.width, y: box.height }, { x: 0, y: box.height }]);
   const photo = loadPhoto('table-hometown-1000.jpg', dim);
   const k = photo.width / 4080; // hand marks are in 4080-px-wide originals
-  const S = prepare(box, photo, { cols: 37, rows: 27, pieceCount: 1000 }, () => {}, { ...DEFAULT_PARAMS, overviewMaxDim, ...extraParams });
+  const S = prepare(box, photo, { cols: 37, rows: 27, pieceCount: 1000 }, () => {}, { ...DEFAULT_PARAMS, overviewMaxDim, ...extraParams, ...JSON.parse(process.env.EXTRA ?? '{}') });
   if (!S.boardInfo) return { found: false };
   const toCells = invertH(S.boardInfo.H); // photo px -> puzzle (col, row)
   const bc = S.boxCells;
