@@ -3,7 +3,7 @@
 
 import { detectBoard, fromBox, gridFromBoard, IDENTITY_AFFINE, onBoard, refineBoxAlignment, toBox } from './board.js';
 import { applyH, warpQuad } from './geometry.js';
-import { LabImage, median } from './images.js';
+import { LabImage, median, Plane } from './images.js';
 import { PieceLocator } from './locator.js';
 import { nextPlacement } from './planner.js';
 import { pieceTexture } from './texture.js';
@@ -224,10 +224,64 @@ export function prepare(box, photo, layout, progress = () => {}, params = DEFAUL
 
 /** Segments one section of the full-resolution photo (pieces in section coordinates). */
 function segmentTile(photo, tile, params, given) {
+  return segmentCrop(cropTile(photo, tile), params, given);
+}
+
+/** One section of the photo, cut out (with which of its sides are the photo's edges), e.g. to hand to a helper. */
+export function cropTile(photo, tile) {
   const { x, y, w, h } = tile.rect;
-  const lab = LabImage.from(photo.crop(x, y, w, h));
   const edges = { left: x === 0, top: y === 0, right: x + w >= photo.width, bottom: y + h >= photo.height };
+  return { img: photo.crop(x, y, w, h), edges };
+}
+
+/** Segments a section cut out by cropTile(): its Lab image and pieces (section coordinates). */
+export function segmentCrop({ img, edges }, params, given) {
+  const lab = LabImage.from(img);
   return { lab, seg: segment(lab, params, null, edges, given) };
+}
+
+// ───────────── Sharing a prepared session with helper workers (worker.js, pool.js) ─────────────
+
+const planes = (lab) => ({ w: lab.width, h: lab.height, l: lab.l.data, a: lab.a.data, b: lab.b.data });
+const fromPlanes = (p) => new LabImage(new Plane(p.w, p.h, p.l), new Plane(p.w, p.h, p.a), new Plane(p.w, p.h, p.b));
+
+/**
+ * What a helper needs to run scanTile() on sections of this session, as plain data (structured-clonable):
+ * no photo (helpers get their sections cut out), no functions or class instances.
+ */
+export function exportSession(S) {
+  return {
+    params: { ...S.params }, grid: S.grid, cell: S.cell, toFull: S.toFull, bodyFull: S.bodyFull, given: S.given,
+    affine: S.affine, boxCells: S.boxCells, color: S.color,
+    board: S.board && { H: S.board.H, Hinv: S.board.Hinv, placed: [...S.board.placed] },
+    boxLab: planes(S.boxLab),
+    fine: S.locator.fine ? { box: planes(S.locator.fine.box), cell: S.locator.fine.cell } : null,
+    // Slot needs are arrays with extra properties, which structured cloning would drop.
+    slots: S.slots && {
+      entries: [...S.slots.entries()].map(([k, need]) => [k, { sides: [...need], profiles: need.profiles, offset: need.offset }]),
+      gridShift: S.slots.gridShift,
+    },
+  };
+}
+
+/** Rebuilds a session from exportSession()'s data (in a helper), enough for scanTile(). */
+export function importSession(x) {
+  const boxLab = fromPlanes(x.boxLab);
+  const locator = new PieceLocator(boxLab, x.params);
+  if (x.fine) locator.setFine(fromPlanes(x.fine.box), x.fine.cell);
+  const board = x.board && { ...x.board, placed: new Set(x.board.placed) };
+  const toPhoto = board && ((px, py) => { const q = applyH(board.H, px, py); return { x: q.x * x.toFull, y: q.y * x.toFull }; });
+  let slots = null;
+  if (x.slots) {
+    slots = new Map(x.slots.entries.map(([k, n]) => {
+      const need = [...n.sides];
+      if (n.profiles) need.profiles = n.profiles;
+      if (n.offset) need.offset = n.offset;
+      return [k, need];
+    }));
+    slots.gridShift = x.slots.gridShift;
+  }
+  return { ...x, boxLab, locator, board, toPhoto, slots };
 }
 
 /**
@@ -250,94 +304,118 @@ export function scan(session, options = {}, progress = () => {}) {
     progress(base, `Looking at part ${S.scanned.length + 1} of ${S.order.length} of your photo`);
     // The busiest section was already segmented by prepare() to measure the pieces.
     const reuse = S.first && S.order[0] === tile.index;
-    const { lab, seg } = reuse ? S.first : segmentTile(S.photo, tile, params, S.given);
+    const tileSeg = reuse ? S.first : segmentTile(S.photo, tile, params, S.given);
     if (reuse) S.first = null; // free its memory
-    S.clumps += seg.clumps;
-    S.cutOff += seg.cutOff;
-    const ox = tile.rect.x, oy = tile.rect.y;
-    // Pieces of this section: center in its core, not part of the assembled puzzle.
-    const pieces = seg.pieces.filter((p) => {
-      const x = p.cx + ox, y = p.cy + oy;
-      if (x < tile.core.x0 || x >= tile.core.x1 || y < tile.core.y0 || y >= tile.core.y1) return false;
-      if (!S.board) return true;
-      let inside = 0, total = 0;
-      for (let yy = 0; yy < p.bboxH; yy += 3) for (let xx = 0; xx < p.bboxW; xx += 3) {
-        if (!p.mask[yy * p.bboxW + xx]) continue;
-        total++;
-        if (onBoard(S.board, cell, (xx + p.bboxX + ox) / S.toFull, (yy + p.bboxY + oy) / S.toFull)) inside++;
-      }
-      return inside < total * 0.3;
-    });
-    const body = S.bodyFull;
-    const blurR = Math.max(0, Math.round((1.5 * body) / cell));
-    const blurred = blurR > 0 ? lab.boxBlur(blurR) : lab;
-    const samples = pieces.map((p) => samplePiece(p, blurred, body, params));
-    let fine = null;
-    if (params.fineCellPx) {
-      const sharp = lab.boxBlur(Math.max(1, Math.round((1.5 * body) / params.fineCellPx)));
-      fine = pieces.map((p) => samplePiece(p, sharp, body, { ...params, sampleGrid: params.fineSampleGrid }));
-      // The piece's pattern, for the texture comparison in the second look (locator.js, texture.js).
-      if (params.textureWeight) {
-        const er = Math.max(2, body * 0.04);
-        pieces.forEach((p, i) => {
-          const inside = (x, y) => inMask(p, x, y) && inMask(p, x + er, y) && inMask(p, x - er, y) && inMask(p, x, y + er) && inMask(p, x, y - er);
-          fine[i].tex = pieceTexture(p, sharp, body, params.sampleSpan, inside);
-        });
-      }
-    }
-    // Without an assembled puzzle to calibrate on, estimate the color correction from the first section.
-    if (!S.color) {
-      S.color = initialColorModel(samples, S.boxLab);
-      const trial = samples.map((s) => S.locator.locate(s, S.color));
-      S.color = fitColorModel(samples, trial, S.locator) ?? S.color;
-    }
-    pieces.forEach((p, i) => {
-      if (i % 4 === 0) progress(base + (span * i) / pieces.length, `Matching pieces in part ${S.scanned.length + 1} of ${S.order.length}`);
-      let m = S.locator.locate(samples[i], S.color, fine && fine[i]);
-      const shape = params.useShape ? { sides: pieceSides(p).sides, profiles: pieceProfiles(p).profiles } : null;
-      // Two or more sides that can't be read usually mean the outline isn't one whole piece (two pieces touching,
-      // or part of one): don't place it by shape, whose evidence would then come from half the sides.
-      const unreadSides = shape ? shape.sides.filter((x) => x == null).length : 0;
-      const bySlot = shape && S.slots && m && unreadSides < 2 ? matchSlots(S, shape, samples[i], fine && fine[i], m) : null;
-      if (bySlot) m = bySlot;
-      const d = describePiece(S, p, m, S.pieces.length, ox, oy);
-      if (shape) { d.sides = shape.sides; d.profiles = shape.profiles; }
-      d.angle = p.angle;
-      if (bySlot && d.placement) d.placement.byShape = true;
-      // ... and if its size is also off (a pair of pieces, or a fragment), don't suggest it at all.
-      if (unreadSides >= 2) {
-        const rel = polygonArea(d.outline) / d.bodySize ** 2;
-        if (rel > params.unclearAreaMax || rel < params.unclearAreaMin) d.unclearOutline = true;
-      }
-      // Check every placement against the piece's shape: flat sides belong on the puzzle's edge, and an open
-      // slot's neighbours say which knobs/holes and outlines fit.
-      if (shape && d.placement) {
-        const pl = d.placement;
-        const check = checkPlacement(shape, pl.col, pl.row, pl.q, grid, S.slots?.get(`${pl.col},${pl.row}`), params.outlineFitLevel, params.checkShift);
-        pl.shapeCheck = check.verdict;
-        if (check.reasons.length) pl.shapeReasons = check.reasons;
-        if (check.edgeConflict) pl.edgeConflict = true;
-        if (check.worst !== null) pl.outlineMismatch = check.worst;
-        if (check.edgeConflict) pl.confidence *= params.shapeMismatchFactor;
-        else if (check.slotConflict) pl.confidence *= params.slotMismatchFactor;
-        // Flat sides on the edge fit many edge cells; only neighbours' outlines followed closely earn a bonus.
-        else if (check.outlineFits) pl.confidence = Math.min(1, pl.confidence * params.shapeFitBonus);
-        pl.rawConfidence = pl.confidence;
-      }
-      // How much picture detail the piece has (sharpest samples available). Plain pieces
-      // (sky, water) look alike in many places, so matching can't place them reliably.
-      d.texture = textureOf(fine ? fine[i] : samples[i]);
-      d.plain = d.texture < params.plainTexture;
-      S.pieces.push(d);
-      S.puzzlePos.push(m && fromBox(S.affine, m.x, m.y));
-    });
-    S.scanned.push(tile.index);
+    const label = `Matching pieces in part ${S.scanned.length + 1} of ${S.order.length}`;
+    mergeTile(S, scanTile(S, tile, tileSeg, (f) => progress(base + span * f, label)));
     const analysis = result(S);
     const next = nextPlacement({ grid, pieces: analysis.pieces, placed, excluded });
     if (next && next.score >= stopScore) return analysis;
   }
   progress(1, 'Done');
   return result(S);
+}
+
+/**
+ * Finds and matches the loose pieces of one section (`tileSeg`: its Lab image and segmentation). Reads the
+ * session but doesn't change it, except for fitting the colour model if there is none yet (first section, no
+ * assembled puzzle), so sections can be processed in parallel once that's done (see pool.js).
+ * @returns {{tile:number, pieces:object[], puzzlePos:object[], clumps:number, cutOff:number}} for mergeTile()
+ */
+export function scanTile(S, tile, tileSeg, progress = () => {}) {
+  const { params, grid, cell } = S;
+  const { lab, seg } = tileSeg;
+  const out = { tile: tile.index, pieces: [], puzzlePos: [], clumps: seg.clumps, cutOff: seg.cutOff };
+  const ox = tile.rect.x, oy = tile.rect.y;
+  // Pieces of this section: center in its core, not part of the assembled puzzle.
+  const pieces = seg.pieces.filter((p) => {
+    const x = p.cx + ox, y = p.cy + oy;
+    if (x < tile.core.x0 || x >= tile.core.x1 || y < tile.core.y0 || y >= tile.core.y1) return false;
+    if (!S.board) return true;
+    let inside = 0, total = 0;
+    for (let yy = 0; yy < p.bboxH; yy += 3) for (let xx = 0; xx < p.bboxW; xx += 3) {
+      if (!p.mask[yy * p.bboxW + xx]) continue;
+      total++;
+      if (onBoard(S.board, cell, (xx + p.bboxX + ox) / S.toFull, (yy + p.bboxY + oy) / S.toFull)) inside++;
+    }
+    return inside < total * 0.3;
+  });
+  const body = S.bodyFull;
+  const blurR = Math.max(0, Math.round((1.5 * body) / cell));
+  const blurred = blurR > 0 ? lab.boxBlur(blurR) : lab;
+  const samples = pieces.map((p) => samplePiece(p, blurred, body, params));
+  let fine = null;
+  if (params.fineCellPx) {
+    const sharp = lab.boxBlur(Math.max(1, Math.round((1.5 * body) / params.fineCellPx)));
+    fine = pieces.map((p) => samplePiece(p, sharp, body, { ...params, sampleGrid: params.fineSampleGrid }));
+    // The piece's pattern, for the texture comparison in the second look (locator.js, texture.js).
+    if (params.textureWeight) {
+      const er = Math.max(2, body * 0.04);
+      pieces.forEach((p, i) => {
+        const inside = (x, y) => inMask(p, x, y) && inMask(p, x + er, y) && inMask(p, x - er, y) && inMask(p, x, y + er) && inMask(p, x, y - er);
+        fine[i].tex = pieceTexture(p, sharp, body, params.sampleSpan, inside);
+      });
+    }
+  }
+  // Without an assembled puzzle to calibrate on, estimate the color correction from the first section.
+  if (!S.color) {
+    S.color = initialColorModel(samples, S.boxLab);
+    const trial = samples.map((s) => S.locator.locate(s, S.color));
+    S.color = fitColorModel(samples, trial, S.locator) ?? S.color;
+  }
+  pieces.forEach((p, i) => {
+    if (i % 4 === 0) progress(i / pieces.length);
+    let m = S.locator.locate(samples[i], S.color, fine && fine[i]);
+    const shape = params.useShape ? { sides: pieceSides(p).sides, profiles: pieceProfiles(p).profiles } : null;
+    // Two or more sides that can't be read usually mean the outline isn't one whole piece (two pieces touching,
+    // or part of one): don't place it by shape, whose evidence would then come from half the sides.
+    const unreadSides = shape ? shape.sides.filter((x) => x == null).length : 0;
+    const bySlot = shape && S.slots && m && unreadSides < 2 ? matchSlots(S, shape, samples[i], fine && fine[i], m) : null;
+    if (bySlot) m = bySlot;
+    const d = describePiece(S, p, m, -1, ox, oy); // id given when merged
+    if (shape) { d.sides = shape.sides; d.profiles = shape.profiles; }
+    d.angle = p.angle;
+    if (bySlot && d.placement) d.placement.byShape = true;
+    // ... and if its size is also off (a pair of pieces, or a fragment), don't suggest it at all.
+    if (unreadSides >= 2) {
+      const rel = polygonArea(d.outline) / d.bodySize ** 2;
+      if (rel > params.unclearAreaMax || rel < params.unclearAreaMin) d.unclearOutline = true;
+    }
+    // Check every placement against the piece's shape: flat sides belong on the puzzle's edge, and an open
+    // slot's neighbours say which knobs/holes and outlines fit.
+    if (shape && d.placement) {
+      const pl = d.placement;
+      const check = checkPlacement(shape, pl.col, pl.row, pl.q, grid, S.slots?.get(`${pl.col},${pl.row}`), params.outlineFitLevel, params.checkShift);
+      pl.shapeCheck = check.verdict;
+      if (check.reasons.length) pl.shapeReasons = check.reasons;
+      if (check.edgeConflict) pl.edgeConflict = true;
+      if (check.worst !== null) pl.outlineMismatch = check.worst;
+      if (check.edgeConflict) pl.confidence *= params.shapeMismatchFactor;
+      else if (check.slotConflict) pl.confidence *= params.slotMismatchFactor;
+      // Flat sides on the edge fit many edge cells; only neighbours' outlines followed closely earn a bonus.
+      else if (check.outlineFits) pl.confidence = Math.min(1, pl.confidence * params.shapeFitBonus);
+      pl.rawConfidence = pl.confidence;
+    }
+    // How much picture detail the piece has (sharpest samples available). Plain pieces
+    // (sky, water) look alike in many places, so matching can't place them reliably.
+    d.texture = textureOf(fine ? fine[i] : samples[i]);
+    d.plain = d.texture < params.plainTexture;
+    out.pieces.push(d);
+    out.puzzlePos.push(m && fromBox(S.affine, m.x, m.y));
+  });
+  return out;
+}
+
+/** Adds a section's pieces (from scanTile) to the session, numbering them. */
+export function mergeTile(S, part) {
+  for (let i = 0; i < part.pieces.length; i++) {
+    part.pieces[i].id = S.pieces.length;
+    S.pieces.push(part.pieces[i]);
+    S.puzzlePos.push(part.puzzlePos[i]);
+  }
+  S.clumps += part.clumps;
+  S.cutOff += part.cutOff;
+  S.scanned.push(part.tile);
 }
 
 /**

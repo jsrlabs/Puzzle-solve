@@ -60,7 +60,8 @@ No build step and no dependencies: plain HTML, CSS and JavaScript modules.
 | Path | What it is |
 | --- | --- |
 | `web/index.html`, `styles.css`, `src/app.js` | The UI: photo capture, crop editor, results with drawn overlays. |
-| `web/src/worker.js` | Runs the solver in a Web Worker so the page stays responsive. |
+| `web/src/worker.js` | Runs the solver in a Web Worker so the page stays responsive. After the first suggestion it shares the remaining parts of the photo out to helper workers, so they're looked at in parallel. |
+| `web/src/pool.js` | A helper worker: scans parts of the photo for `worker.js`. It uses up to 4 helpers, one fewer than the device's cores, and none on 1–2 core devices. If a helper fails, the rest is scanned one part at a time as before. On the hometown photos in Chromium on 4 cores, the whole photo took 16.9 s instead of 23.8 s; the first suggestion still takes about 10 s. |
 | `web/src/engine/` | The solver and the next-piece planner (see "How the solver works" below). Pure JavaScript, no DOM, so it also runs in Node. |
 | `web/test/` | Node tests: synthetic puzzles (pieces land in the right place, a simulated placing session), plus real photos from `testdata/`. |
 | `testdata/` | Real photos used by the tests: a box shot at an angle, and a table with the border assembled. Kept outside `web/` so they aren't published with the site. |
