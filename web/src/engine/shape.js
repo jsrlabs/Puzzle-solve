@@ -192,6 +192,19 @@ export function slotShapes({ photo, H, placed, grid, background, threshold, fitG
     }
     if (comp.length >= MIN_PART) for (const k of comp) trusted.add(k);
   }
+  // A loose piece lying against the inside of the assembled border can look placed and joins its group: drop
+  // cells that hang on by one side only (repeatedly, so short chains go too). Cells on the puzzle's outer edge
+  // stay: the border itself is a chain. (Issue #6.)
+  const onOuterEdge = (c, r) => c === 0 || r === 0 || c === grid.cols - 1 || r === grid.rows - 1;
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const k of [...trusted]) {
+      const [c, r] = k.split(',').map(Number);
+      if (onOuterEdge(c, r)) continue;
+      const n = SIDE.filter(([dc, dr]) => trusted.has(key(c + dc, r + dr))).length;
+      if (n < 2) { trusted.delete(k); changed = true; }
+    }
+  }
   // Trace the neighbours' outlines along each open slot's sides.
   const trace = () => {
   const slots = [];
@@ -430,14 +443,15 @@ function flatOutline(profile) {
  * @param {number} fitLevel side-outline mismatch below this counts as a fit (DEFAULT_PARAMS.outlineFitLevel)
  * `edgeConflict`: disagrees with the puzzle's outer edge (needs only the layout, so it's reliable);
  * `slotConflict`: disagrees with what the slot's neighbours were read to need (depends on the board's grid
- * lining up with the photographed pieces, so it's weaker evidence).
- * @returns {{verdict:'fits'|'mismatch'|null, reasons:string[], edgeConflict:boolean, slotConflict:boolean, outlineFits:boolean, outline:number|null, sidesChecked:number}}
+ * lining up with the photographed pieces, so it's weaker evidence): on the knobs/holes (`knobConflict`)
+ * and/or the outline (`outlineConflict`).
+ * @returns {{verdict:'fits'|'mismatch'|null, reasons:string[], edgeConflict:boolean, slotConflict:boolean, knobConflict:boolean, outlineConflict:boolean, outlineFits:boolean, outline:number|null, sidesChecked:number}}
  *   `verdict` null: nothing known to check against.
  */
 export function checkPlacement(shape, col, row, q, grid, need, fitLevel, maxShift = 1, shiftCost = 0) {
   const rot = rotateSides(shape.sides, q);
   const reasons = [];
-  let checked = 0, outlineSides = 0, worst = 0, sum = 0, edgeFlat = 0, edgeConflict = false, slotConflict = false;
+  let checked = 0, outlineSides = 0, worst = 0, sum = 0, edgeFlat = 0, edgeConflict = false, knobConflict = false, outlineConflict = false;
   const SIDE = [[0, -1], [1, 0], [0, 1], [-1, 0]];
   for (let k = 0; k < 4; k++) {
     const nc = col + SIDE[k][0], nr = row + SIDE[k][1];
@@ -448,7 +462,7 @@ export function checkPlacement(shape, col, row, q, grid, need, fitLevel, maxShif
       if (edge && s === FLAT) edgeFlat++;
       if (edge && s !== FLAT) { edgeConflict = true; reasons.push(`${SIDES[k]} side has a ${s} but the puzzle's edge is there`); }
       else if (!edge && s === FLAT && flatOutline(shape.profiles?.[(k - q + 4) % 4])) { edgeConflict = true; reasons.push(`${SIDES[k]} side is flat but it isn't on the puzzle's edge`); }
-      else if (!edge && need?.[k] && need[k] !== s) { slotConflict = true; reasons.push(`${SIDES[k]} side needs a ${need[k]}, the piece has a ${s}`); }
+      else if (!edge && need?.[k] && need[k] !== s) { knobConflict = true; reasons.push(`${SIDES[k]} side needs a ${need[k]}, the piece has a ${s}`); }
     }
     const intr = need?.profiles?.[k], prof = shape.profiles?.[(k - q + 4) % 4];
     if (intr && prof) {
@@ -457,9 +471,10 @@ export function checkPlacement(shape, col, row, q, grid, need, fitLevel, maxShif
     }
   }
   // A side outline far off the neighbour's (several times a typical fit) is a clear miss.
-  if (outlineSides > 0 && worst > fitLevel * 3) { slotConflict = true; reasons.push(`a side's outline doesn't follow its neighbour's`); }
+  if (outlineSides > 0 && worst > fitLevel * 3) { outlineConflict = true; reasons.push(`a side's outline doesn't follow its neighbour's`); }
   // A fit needs positive evidence: neighbours' outlines followed closely, or flat sides on the puzzle's edge.
   const verdict = reasons.length ? 'mismatch' : (outlineSides > 0 && worst < fitLevel) || edgeFlat > 0 ? 'fits' : null;
   const outlineFits = outlineSides > 0 && worst < fitLevel;
-  return { verdict, reasons, edgeConflict, slotConflict, outlineFits, outline: outlineSides ? sum / outlineSides : null, worst: outlineSides ? worst : null, sidesChecked: checked + outlineSides };
+  const slotConflict = knobConflict || outlineConflict;
+  return { verdict, reasons, edgeConflict, slotConflict, knobConflict, outlineConflict, outlineFits, outline: outlineSides ? sum / outlineSides : null, worst: outlineSides ? worst : null, sidesChecked: checked + outlineSides };
 }

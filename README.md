@@ -124,10 +124,14 @@ box straightening or board detection).
    * The board's grid drifts by a fraction of a piece across the board (real pieces aren't all the same size). A linear correction is fitted to where the placed pieces' straight edges really are, and the slots are re-read with it (`fitGrid`). On the hometown photo the grid was about 0.4 of a piece off at the top edge; after the fit the typical leftover offset is under 0.05. Each slot then measures any remaining offset from its own neighbours and reads their knobs at the corrected position.
    * The box/board alignment polish from the experiment branch (`refineAlignment`) is merged but off by default: it lines the box picture up better (worst error 1.03 → 0.24 cells) but didn't improve matching on the real photos.
    * Pieces with two or more sides that can't be read aren't placed by shape: that usually means the outline isn't one whole piece. If their outline's area is also off (outside 0.8–1.3 body², a pair of touching pieces or a fragment), they aren't suggested at all (`unclearOutline`; see issue #4).
+   * Shape may only override the picture for plain pieces (sky, water): a slot's picture must be within 1.3× of the best match anywhere for them, but within 1.05× for pieces with detail (issues #5–#9).
+   * Pieces with three or more unreadable sides, or an outline bigger than 1.6 body², aren't suggested (issues #5, #11).
+   * Slots are read only next to cells held by at least two placed neighbours (or on the puzzle's outer edge), so a loose piece lying against the inside of the border isn't taken for a placed one (issue #6).
    * For each piece and rotation that fits a slot's knob/hole needs, add an outline-mismatch cost to the colour error, and re-rank. Pieces placed this way are marked `byShape`.
    * **Every** placement, however it was found, is then checked against the piece's shape (`checkPlacement`):
      * Sides that contradict the puzzle's outer edge (a knob where the edge is, or a flat side inside the puzzle) cut the confidence to 30% and show a warning. This needs only the layout, so it's reliable.
-     * Sides that contradict an open slot's neighbours (knob vs hole, or an outline that doesn't follow theirs even allowing for a grid offset) cut it to 70%, with no warning: on real photos this depends on how well the board's grid lines up.
+     * Sides that contradict an open slot's neighbours (knob vs hole, or an outline that doesn't follow theirs even allowing for a grid offset) cut it to 70%, with no warning: on real photos this depends on how well the board's grid lines up. When both disagree, it's treated like an edge conflict: 30% and a warning (issue #10).
+   * Guesses below 0.1 confidence aren't shown; the page suggests a new photo instead (issue #7).
      * A side outline that follows the neighbours' closely raises the confidence by 20%.
      * On the synthetic puzzles this flags 5 of 17 wrong placements and none of about 190 right ones.
    * Benchmark (`npm run bench:shape`, synthetic puzzle with a plain sky row and varied knobs): plain pieces placed right went from 1 of 12 (colour only) to 9 of 12 (with outlines).

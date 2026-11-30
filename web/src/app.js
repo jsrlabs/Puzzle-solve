@@ -11,6 +11,7 @@ const MAX_IMAGE_DIM = 4096; // full resolution for typical phone photos (12 MP)
 const MOVER = '#ff2d87';
 
 const $ = (id) => document.getElementById(id);
+const MIN_GUESS = 0.1; // guesses (confidence under 0.2) weaker than this aren't shown at all
 
 const state = {
   box: null, // canvas holding the box photo
@@ -709,6 +710,9 @@ function renderResult() {
   // A guess (confidence under 0.2) is only shown once the whole photo has been looked at: while parts are
   // still being scanned, a confident piece may yet turn up.
   if (step && !step.confident && scanning) step = null;
+  // A guess this weak is more likely wrong than right (issue #7): say so rather than send the user off with it.
+  const tooWeak = step && !step.confident && step.score < MIN_GUESS;
+  if (tooWeak) step = null;
   $('suggestion').hidden = !step;
   $('noSuggestion').hidden = !!step;
   $('betterPiece').hidden = !step?.better;
@@ -720,7 +724,9 @@ function renderResult() {
       drawComposite($('compositeEmpty'), null);
       return;
     }
-    $('noSuggestionText').textContent = state.placed.size === 0
+    $('noSuggestionText').textContent = tooWeak
+      ? 'None of these loose pieces is a good enough match to suggest. Take a new photo with the pieces spread out so they don\'t touch, in even light, or mark the pieces already on your board below.'
+      : state.placed.size === 0
       ? 'No corner pieces were found among these loose pieces. Corners have two straight edges: include some in your next photo. If you have already started the puzzle, use "Mark pieces already placed" below so suggestions can connect to them.'
       : 'None of these loose pieces seem to connect to your board yet. Take a new photo with more pieces, or check that your board below matches the table.';
     drawComposite($('compositeEmpty'), null);
@@ -742,9 +748,10 @@ function renderResult() {
   $('whereText').textContent = `Row ${pl.row + 1}, column ${pl.col + 1} of ${g.rows} × ${g.cols}.${isEdge(g, pl.col, pl.row) && step.kind !== 'corner' ? ' It is an edge piece.' : ''}`;
   const notes = [];
   if (p.plain) notes.push('This is a plain piece (like sky or water): many spots look alike, so check it fits before pressing it in.');
-  // Warn only when the piece's sides contradict the puzzle's outer edge; disagreements with an open slot's
-  // neighbours depend on how well the board's grid lines up, so they only lower the confidence a little.
-  if (pl.edgeConflict) notes.push(`Its shape may not fit there (${pl.shapeReasons.find((r) => r.includes('edge'))}), so check before pressing it in.`);
+  // Warn when the piece's sides contradict the puzzle's outer edge, or the open slot's neighbours on both the
+  // knobs/holes and the outline; a single disagreement with the neighbours only lowers the confidence a little
+  // (it depends on how well the board's grid lines up).
+  if (pl.shapeWarning) notes.push(`Its shape may not fit there (${pl.shapeWarning}), so check before pressing it in.`);
   else if (pl.shapeReasons) { /* weak evidence: no note */ }
   else if (pl.byShape) notes.push('Picked using the piece\'s shape as well as its picture: its knobs and holes fit the gap.');
   else if (pl.outlineMismatch != null) notes.push('Its knobs and holes fit the gap.');

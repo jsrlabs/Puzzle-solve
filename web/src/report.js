@@ -86,6 +86,7 @@ export function buildReport(ctx) {
         byShape: pl.byShape || undefined,
         shapeCheck: pl.shapeCheck ?? undefined,
         shapeReasons: pl.shapeReasons,
+        shapeWarning: pl.shapeWarning,
         outlineMismatch: round(pl.outlineMismatch, 4),
         sides: p.sides,
         boxCenter: [round(pl.boxCenter.x), round(pl.boxCenter.y)],

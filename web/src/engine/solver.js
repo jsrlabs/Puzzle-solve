@@ -19,13 +19,15 @@ export const DEFAULT_PARAMS = Object.freeze({
   plainTexture: 9, // pieces with less colour variation than this count as plain (sky, water...)
   useShape: true, // also match pieces to open slots by their knobs and holes (see shape.js)
   shapeKeep: 6, // open slots looked at in detail per piece
-  shapeSlack: 1.3, // a slot can be this much worse than the best spot anywhere and still count
+  shapeSlack: 1.3, // for plain pieces, a slot can be this much worse than the best spot anywhere and still count
+  shapeSlackDetailed: 1.05, // ... for pieces with detail, whose picture is the stronger evidence (issues #5-#9)
   outlineWeight: 1000, // weight of side-outline mismatch against picture error when matching to open slots
   outlineShift: 1, // side outlines may be shifted along the side by up to this many steps (0.025 piece widths)
   outlineShiftCost: 0, // ... each costing this much per (piece width)² of shift
   fitGrid: true, // correct the board's grid to the placed pieces' straight edges before reading open slots
   unclearAreaMin: 0.8, // a piece with 2+ unreadable sides whose outline area (in body²) is outside these
   unclearAreaMax: 1.3, // ... limits isn't suggested: probably two touching pieces or part of one (median ~1.07)
+  pairArea: 1.6, // any outline bigger than this (body²) isn't suggested: real pieces measured up to ~1.46
   checkShift: 8, // the yes/no shape check of every placement is more forgiving: the board's grid can be off
   outlineFitLevel: 0.006, // side-outline mismatch below this counts as evidence for a fit, above as against
   shapeMismatchFactor: 0.3, // confidence is multiplied by this when a piece's sides contradict the puzzle's edge
@@ -395,17 +397,18 @@ export function matchPieces(S, sampled, from = 0, to = sampled.pieces.length, pr
     // Two or more sides that can't be read usually mean the outline isn't one whole piece (two pieces touching,
     // or part of one): don't place it by shape, whose evidence would then come from half the sides.
     const unreadSides = shape ? shape.sides.filter((x) => x == null).length : 0;
-    const bySlot = shape && S.slots && m && unreadSides < 2 ? matchSlots(S, shape, samples[i], fine && fine[i], m) : null;
+    const plain = textureOf(fine ? fine[i] : samples[i]) < params.plainTexture;
+    const bySlot = shape && S.slots && m && unreadSides < 2 ? matchSlots(S, shape, samples[i], fine && fine[i], m, plain) : null;
     if (bySlot) m = bySlot;
     const d = describePiece(S, p, m, -1, ox, oy); // id given when merged
     if (shape) { d.sides = shape.sides; d.profiles = shape.profiles; }
     d.angle = p.angle;
     if (bySlot && d.placement) d.placement.byShape = true;
-    // ... and if its size is also off (a pair of pieces, or a fragment), don't suggest it at all.
-    if (unreadSides >= 2) {
-      const rel = polygonArea(d.outline) / d.bodySize ** 2;
-      if (rel > params.unclearAreaMax || rel < params.unclearAreaMin) d.unclearOutline = true;
-    }
+    // Not suggested at all: three or more unreadable sides (e.g. part of the assembled border, issue #11), an
+    // outline as big as two pieces whatever its sides say (issue #5), or two unreadable sides and an odd size.
+    const rel = polygonArea(d.outline) / d.bodySize ** 2;
+    if (unreadSides >= 3 || rel > params.pairArea) d.unclearOutline = true;
+    else if (unreadSides >= 2 && (rel > params.unclearAreaMax || rel < params.unclearAreaMin)) d.unclearOutline = true;
     // Check every placement against the piece's shape: flat sides belong on the puzzle's edge, and an open
     // slot's neighbours say which knobs/holes and outlines fit.
     if (shape && d.placement) {
@@ -413,9 +416,13 @@ export function matchPieces(S, sampled, from = 0, to = sampled.pieces.length, pr
       const check = checkPlacement(shape, pl.col, pl.row, pl.q, grid, S.slots?.get(`${pl.col},${pl.row}`), params.outlineFitLevel, params.checkShift);
       pl.shapeCheck = check.verdict;
       if (check.reasons.length) pl.shapeReasons = check.reasons;
+      // A warning on the card: the puzzle's edge disagrees, or the open slot's neighbours disagree on both the
+      // knobs/holes and the outline (two independent readings, issue #10).
+      const strong = check.edgeConflict || (check.knobConflict && check.outlineConflict);
+      if (strong) pl.shapeWarning = check.edgeConflict ? check.reasons.find((r) => r.includes('edge')) : check.reasons[0];
       if (check.edgeConflict) pl.edgeConflict = true;
       if (check.worst !== null) pl.outlineMismatch = check.worst;
-      if (check.edgeConflict) pl.confidence *= params.shapeMismatchFactor;
+      if (strong) pl.confidence *= params.shapeMismatchFactor;
       else if (check.slotConflict) pl.confidence *= params.slotMismatchFactor;
       // Flat sides on the edge fit many edge cells; only neighbours' outlines followed closely earn a bonus.
       else if (check.outlineFits) pl.confidence = Math.min(1, pl.confidence * params.shapeFitBonus);
@@ -449,7 +456,7 @@ export function mergeTile(S, part) {
  * Returns a match (like the locator's) when that's clearly better than the whole-picture search: a distinct
  * winner among the slots, with a picture match nearly as good as the best anywhere. Otherwise null.
  */
-function matchSlots(S, shape, samples, fineSamples, global) {
+function matchSlots(S, shape, samples, fineSamples, global, plain = true) {
   const { cell, affine, params } = S;
   const { sides, profiles } = shape;
   const spots = [];
@@ -488,7 +495,9 @@ function matchSlots(S, shape, samples, fineSamples, global) {
   const best = scored[0], second = scored[1];
   if (!best) return null;
   // The slot's picture must match about as well as the best spot anywhere (the piece may belong elsewhere).
-  if (best.e > global.error * params.shapeSlack) return null;
+  // Plain pieces (sky, water) match many spots about equally, so shape may decide among them; for pieces with
+  // detail the picture must match the slot nearly as well as anywhere.
+  if (best.e > global.error * (plain ? params.shapeSlack : params.shapeSlackDetailed)) return null;
   // Totals can be negative (outline evidence), so measure the lead over the runner-up relative to the picture
   // error scale.
   const confidence = second ? Math.min(1, Math.max(0, (second.t - best.t) / (Math.abs(second.t) + best.e))) : Math.min(1, global.confidence + 0.3);
